@@ -1,5 +1,8 @@
+from collections.abc import Callable
 from collections.abc import Generator
 from contextlib import contextmanager
+from copy import copy
+from typing import Concatenate
 from typing import Self
 from typing import cast
 
@@ -12,11 +15,11 @@ from pyborrow.ref import borrow_wait
 from pyborrow.ref import not_borrowed
 
 
-class Moved[T]:
-    def __init__(self, owned: Owned[T]) -> None:
-        self.__owned: Owned[T] | None = owned
+class Moved[O]:
+    def __init__(self, owned: O) -> None:
+        self.__owned: O | None = owned
 
-    def take(self) -> Owned[T]:
+    def take(self) -> O:
         if (owned := self.__owned) is None:
             raise RuntimeError("owned value was already taken after move")
         self.__owned = None
@@ -31,15 +34,12 @@ class Owned[T]:
     def __invert__(self) -> T:
         return self.get()
 
-    def move(self) -> Moved[T]:
+    def move(self) -> Moved[Self]:
         with not_borrowed(self.__obj):
-            if not self.__valid:
-                raise RuntimeError("value already moved")
-
-            new = Owned(self.__get())
+            self.get()  # raises if already moved
+            new = copy(self)  # skip the subclass __init__
             self.__valid = False
             self.__obj = None
-
         return Moved(new)
 
     @contextmanager
@@ -69,3 +69,23 @@ class Owned[T]:
 
     def __get(self) -> T:
         return cast(T, self.__obj)
+
+
+def reads_wait[T, **P, R](
+    fn: Callable[Concatenate[Ref[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_wait() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method
+
+
+def mutates_wait[T, **P, R](
+    fn: Callable[Concatenate[MutableRef[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_mut_wait() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method

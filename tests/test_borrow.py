@@ -178,7 +178,7 @@ def test_move_invalidates_source() -> None:
     assert y.get().val == 5
     with pytest.raises(RuntimeError, match="was moved"):
         x.get()
-    with pytest.raises(RuntimeError, match="already moved"):
+    with pytest.raises(RuntimeError, match="was moved"):
         x.move()
 
 
