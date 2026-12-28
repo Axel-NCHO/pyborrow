@@ -1,6 +1,5 @@
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Self
 from typing import cast
 
@@ -10,9 +9,7 @@ from pyborrow.ref import borrow
 from pyborrow.ref import borrow_mut
 from pyborrow.ref import borrow_mut_wait
 from pyborrow.ref import borrow_wait
-from pyborrow.ref import is_borrowed
-from pyborrow.ref import is_borrowed_unsynced
-from pyborrow.ref import prevent_borrow
+from pyborrow.ref import not_borrowed
 
 
 class Moved[T]:
@@ -35,18 +32,15 @@ class Owned[T]:
         return self.get()
 
     def move(self) -> Moved[T]:
-        if not self.__valid:
-            raise RuntimeError("value already moved")
+        with not_borrowed(self.__obj):
+            if not self.__valid:
+                raise RuntimeError("value already moved")
 
-        with prevent_borrow():
-            if is_borrowed_unsynced(self.__obj):
-                raise RuntimeError("cannot move borrowed object")
-
-            self.__valid = False
             new = Owned(self.__get())
+            self.__valid = False
             self.__obj = None
 
-            return Moved(new)
+        return Moved(new)
 
     @contextmanager
     def destroy(self) -> Generator[Self]:
@@ -62,16 +56,16 @@ class Owned[T]:
         return self.__get()
 
     def borrow(self) -> Ref[T]:
-        return borrow(self.get())
+        return borrow(self.get(), check=self.get)
 
     def borrow_mut(self) -> MutableRef[T]:
-        return borrow_mut(self.get())
+        return borrow_mut(self.get(), check=self.get)
 
     def borrow_wait(self) -> Ref[T]:
-        return borrow_wait(self.get())
+        return borrow_wait(self.get(), check=self.get)
 
     def borrow_mut_wait(self) -> MutableRef[T]:
-        return borrow_mut_wait(self.get())
+        return borrow_mut_wait(self.get(), check=self.get)
 
     def __get(self) -> T:
         return cast(T, self.__obj)
