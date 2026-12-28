@@ -11,6 +11,8 @@ from weakref import WeakValueDictionary
 
 
 class _State:
+    __slots__ = ("cond", "readers", "writer", "waiting_writers", "__weakref__")
+
     def __init__(self) -> None:
         self.cond = Condition()  # one lock per object
         self.readers: dict[int, int] = {}  # thread -> count
@@ -31,6 +33,8 @@ def _state_for(obj: object) -> _State:
 
 
 class Ref[T]:
+    __slots__ = ("_val", "_wait", "_state", "_owner", "_released", "_check")
+
     def __init__(
         self,
         val: T,
@@ -95,6 +99,8 @@ class Ref[T]:
 
 
 class ImmutableRef[T](Ref[T]):
+    __slots__ = ()
+
     @override
     def _acquire(self, s: _State, me: int) -> None:
         if self._wait and s.writer == me:
@@ -120,6 +126,8 @@ class ImmutableRef[T](Ref[T]):
 
 
 class MutableRef[T](Ref[T]):
+    __slots__ = ()
+
     @override
     def _acquire(self, s: _State, me: int) -> None:
         if self._wait and (s.writer == me or me in s.readers):

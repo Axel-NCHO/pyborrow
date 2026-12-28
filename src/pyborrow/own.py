@@ -16,6 +16,8 @@ from pyborrow.ref import not_borrowed
 
 
 class Moved[O]:
+    __slots__ = ("__owned",)
+
     def __init__(self, owned: O) -> None:
         self.__owned: O | None = owned
 
@@ -27,6 +29,8 @@ class Moved[O]:
 
 
 class Owned[T]:
+    __slots__ = ("__obj", "__valid")
+
     def __init__(self, obj: T) -> None:
         self.__obj: T | None = obj
         self.__valid = True
