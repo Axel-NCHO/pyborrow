@@ -1,5 +1,7 @@
 from abc import ABC
 from abc import abstractmethod
+from collections.abc import Generator
+from contextlib import contextmanager
 from threading import Condition
 from threading import Lock
 from types import TracebackType
@@ -10,6 +12,8 @@ from typing import override
 _lock: Lock = Lock()
 _condition = Condition(_lock)
 
+_readers: dict[int, dict[int, int]] = {}  # object id -> {thread: count}
+_writers: dict[int, int] = {}  # object id -> thread
 _waiting_writers: dict[int, int] = {}
 
 
@@ -143,3 +147,37 @@ class MutableRef[T](Ref[T]):
 
             self._released = True
             _condition.notify_all()
+
+
+def borrow_mut[T](obj: T) -> MutableRef[T]:
+    return MutableRef(obj)
+
+
+def borrow[T](obj: T) -> Ref[T]:
+    return ImmutableRef(obj)
+
+
+def borrow_mut_wait[T](obj: T) -> MutableRef[T]:
+    return MutableRef(obj, wait=True)
+
+
+def borrow_wait[T](obj: T) -> Ref[T]:
+    return ImmutableRef(obj, wait=True)
+
+
+def is_borrowed(obj: object) -> bool:
+    with _condition:
+        return is_borrowed_unsynced(obj)
+
+
+def is_borrowed_unsynced(obj: object) -> bool:
+    return id(obj) in MutableRef._refs or id(obj) in ImmutableRef._refs
+
+
+@contextmanager
+def prevent_borrow() -> Generator[None]:
+    try:
+        _condition.acquire()
+        yield None
+    finally:
+        _condition.release()

@@ -2,57 +2,55 @@ from threading import Thread
 from time import sleep
 from typing import Self
 
-from .ref import ImmutableRef
+from .own import Moved
+from .own import Owned
 from .ref import MutableRef
 from .ref import Ref
+from .ref import borrow
+from .ref import borrow_mut
+from .ref import borrow_mut_wait
+from .ref import borrow_wait
 
 
-def borrow_mut[T](obj: T) -> MutableRef[T]:
-    return MutableRef(obj)
-
-
-def borrow[T](obj: T) -> Ref[T]:
-    return ImmutableRef(obj)
-
-
-def borrow_mut_wait[T](obj: T) -> MutableRef[T]:
-    return MutableRef(obj, wait=True)
-
-
-def borrow_wait[T](obj: T) -> Ref[T]:
-    return ImmutableRef(obj, wait=True)
+class Y:
+    def __init__(self, val: int) -> None:
+        self._a = val
 
 
 class X:
-    _a: int
-
     def __init__(self, val: int) -> None:
         self._a = val
 
     def increment(self) -> None:
         with borrow_mut(self) as ref:
-            self._increment_x(ref)
+            self._increment(ref)
 
     def increment_twice(self) -> None:
         with borrow_mut(self) as ref:
-            self._increment_x_twice(ref)
+            self._increment_twice(ref)
 
     def read(self) -> int:
         with borrow(self) as ref:
-            return self._read_x(ref)
+            return self._read(ref)
 
     @classmethod
-    def _increment_x_twice(cls, self: MutableRef[Self]) -> None:
+    def into_y(cls, moved: Moved[Self]) -> Owned[Y]:
+        owned = moved.take()
+        with owned.destroy():
+            return Owned(Y(owned.get()._a))
+
+    @classmethod
+    def _increment_twice(cls, self: MutableRef[Self]) -> None:
         # reborrowing as mutable
-        cls._increment_x(self)
-        cls._increment_x(self)
+        cls._increment(self)
+        cls._increment(self)
 
     @classmethod
-    def _increment_x(cls, self: MutableRef[Self]) -> None:
+    def _increment(cls, self: MutableRef[Self]) -> None:
         (~self)._a += 1
 
     @classmethod
-    def _read_x(cls, self: Ref[Self]) -> int:
+    def _read(cls, self: Ref[Self]) -> int:
         return (~self)._a
 
 
@@ -81,6 +79,8 @@ def main() -> None:
     concurrent_wait()
     print()
     nowait()
+    print()
+    move()
 
 
 def concurrent_wait() -> None:
@@ -125,7 +125,30 @@ def nowait() -> None:
     try:
         with borrow_mut(x) as ref:
             # passing a mut ref where a ref is expected is legal
-            print("value = ", X._read_x(ref))
+            print("value = ", X._read(ref))
             print("value = ", x.read())  # illegal
     except RuntimeError as e:
         print(f"illegal: {e}")
+
+
+def move() -> None:
+    print("### MOVE")
+
+    x = Owned(X(42))
+    x.get().increment()
+    print("value = ", x.get().read())
+
+    y = X.into_y(x.move())
+
+    try:
+        x.get().increment()  # illegal, x was moved
+    except RuntimeError as e:
+        print(f"illegal: {e}")
+
+    with y.borrow_mut():
+        try:
+            _ = y.move()
+        except RuntimeError as e:
+            print(f"illegal: {e}")
+
+    print("value = ", y.get()._a)
