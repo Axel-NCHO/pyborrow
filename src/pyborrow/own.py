@@ -2,6 +2,7 @@ from collections.abc import Callable
 from collections.abc import Generator
 from contextlib import contextmanager
 from copy import copy
+from typing import Any
 from typing import Concatenate
 from typing import Self
 from typing import cast
@@ -91,5 +92,14 @@ def mutates_wait[T, **P, R](
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_mut_wait() as ref:
             return fn(ref, *args, **kwargs)
+
+    return method
+
+
+def moves[O: Owned[Any], **P, R](
+    fn: Callable[Concatenate[Moved[O], P], R],
+) -> Callable[Concatenate[O, P], R]:
+    def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        return fn(self.move(), *args, **kwargs)
 
     return method

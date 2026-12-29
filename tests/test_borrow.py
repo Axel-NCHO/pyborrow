@@ -4,10 +4,16 @@ from threading import Thread
 from time import monotonic
 from time import sleep
 from typing import Any
+from typing import Self
 
 import pytest
 
+from pyborrow import Moved
 from pyborrow.own import Owned
+from pyborrow.own import moves
+from pyborrow.own import mutates_wait
+from pyborrow.own import reads_wait
+from pyborrow.ref import MutableRef
 from pyborrow.ref import Ref
 from pyborrow.ref import borrow
 from pyborrow.ref import borrow_mut
@@ -18,8 +24,63 @@ TIMEOUT = 2.0
 
 
 class Box:
+    __slots__ = "val"
+
     def __init__(self, val: int = 0) -> None:
         self.val = val
+
+    @classmethod
+    def add(cls, ref: MutableRef[Self], amount=1, *, times=1) -> None:
+        (~ref).val += amount * times
+
+    @classmethod
+    def value(cls, ref: Ref[Self]) -> int:
+        return (~ref).val
+
+    @classmethod
+    def fail(cls, ref: Ref[Self]) -> None:
+        raise ValueError("boom")
+
+    @classmethod
+    def call(cls, ref: Ref[Self], fn: Callable[..., Any]) -> None:
+        return fn()
+
+    @classmethod
+    def into_box_add(
+        cls, moved: Moved[OwnedBox], amount=1, *, times=1
+    ) -> OwnedBox:
+        owned = moved.take()
+        owned.add(amount, times=times)
+        return owned
+
+    @classmethod
+    def ignore(cls, moved: Moved[OwnedBox]):
+        pass
+
+    @classmethod
+    def take_then_fail(cls, moved: Moved[OwnedBox]):
+        moved.take()
+        raise ValueError("boom")
+
+
+class OwnedBox(Owned[Box]):
+    __slots__ = ()
+
+    add = mutates_wait(Box.add)
+    get = Owned.get  # keep the raw accessor, borrows rely on it
+    value = reads_wait(Box.value)
+    fail_read = reads_wait(Box.fail)
+    fail_write = mutates_wait(Box.fail)
+    while_reading = reads_wait(Box.call)
+    while_writing = mutates_wait(Box.call)
+
+
+class MovableBox(OwnedBox):
+    __slots__ = ()
+
+    into_box_add = moves(Box.into_box_add)
+    ignore = moves(Box.ignore)
+    take_then_fail = moves(Box.take_then_fail)
 
 
 def start(fn: Callable[[], object]) -> Future[object]:
@@ -133,27 +194,6 @@ def test_nested_read_with_waiting_writer() -> None:
     start(scenario).result(TIMEOUT * 2)
 
 
-@pytest.mark.parametrize(
-    "first, second",
-    [
-        (borrow, borrow_mut_wait),
-        (borrow_mut, borrow_wait),
-        (borrow_mut, borrow_mut_wait),
-    ],
-)
-def test_self_deadlock_raises(
-    first: Callable[[Box], Ref[Box]], second: Callable[[Box], Ref[Box]]
-) -> None:
-    x = Box()
-
-    def scenario() -> None:
-        with first(x):
-            enter(second(x))
-
-    with pytest.raises(RuntimeError, match="would deadlock"):
-        start(scenario).result(TIMEOUT)
-
-
 def test_interrupted_writer_leaves_no_waiter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -212,3 +252,115 @@ def test_stale_ref_cannot_be_taken_after_move() -> None:
     x.move()
     with pytest.raises(RuntimeError):
         ref.take()
+
+
+def test_forwards_arguments_and_return_value() -> None:
+    x = OwnedBox(Box())
+    assert x.add() is None
+    x.add(2, times=3)
+    assert x.value() == 7
+
+
+@pytest.mark.parametrize("method", ["fail_read", "fail_write"])
+def test_releases_after_exception(method: str) -> None:
+    x = OwnedBox(Box())
+    with pytest.raises(ValueError, match="boom"):
+        getattr(x, method)()
+    x.add()  # would raise if the borrow had leaked
+    assert x.value() == 1
+
+
+def test_nested_reads_are_allowed() -> None:
+    x = OwnedBox(Box())
+    assert x.while_reading(x.value) == 0
+
+
+@pytest.mark.parametrize(
+    "outer, inner",
+    [
+        ("while_reading", "add"),
+        ("while_writing", "add"),
+        ("while_writing", "value"),
+    ],
+)
+def test_self_deadlock_raises(outer: str, inner: str) -> None:
+    x = OwnedBox(Box())
+    with pytest.raises(RuntimeError, match="would deadlock"):
+        getattr(x, outer)(getattr(x, inner))
+
+
+@pytest.mark.parametrize("method", ["while_reading", "while_writing"])
+def test_cannot_move_during_method(method: str) -> None:
+    x = OwnedBox(Box())
+    with pytest.raises(RuntimeError, match="cannot move"):
+        getattr(x, method)(x.move)
+
+
+def test_methods_follow_the_move() -> None:
+    x = OwnedBox(Box())
+    x.add()
+    y = x.move().take()
+
+    assert type(y) is OwnedBox
+    assert y.value() == 1
+    with pytest.raises(RuntimeError, match="was moved"):
+        x.value()
+    with pytest.raises(RuntimeError, match="was moved"):
+        x.add()
+
+
+@pytest.mark.parametrize("method", ["add", "value"])
+def test_waits_for_a_writer(method: str) -> None:
+    x = OwnedBox(Box())
+    thread = Thread(target=getattr(x, method), daemon=True)
+
+    with x.borrow_mut():
+        thread.start()
+        thread.join(0.1)
+        assert thread.is_alive()
+
+    thread.join(2)
+    assert not thread.is_alive()
+
+
+def test_moves_forwards_arguments_and_new_owner() -> None:
+    x = MovableBox(Box())
+    y = x.into_box_add(2, times=3)
+
+    assert y is not x
+    assert type(y) is MovableBox
+    assert y.value() == 6
+    with pytest.raises(RuntimeError, match="was moved"):
+        x.value()
+
+
+def test_moves_only_once() -> None:
+    x = MovableBox(Box())
+    x.into_box_add()
+    with pytest.raises(RuntimeError):
+        x.into_box_add()
+
+
+def test_moves_even_if_never_taken() -> None:
+    x = MovableBox(Box())
+    x.ignore()
+    with pytest.raises(RuntimeError, match="was moved"):
+        x.value()
+
+
+def test_moves_even_if_function_raises() -> None:
+    x = MovableBox(Box())
+    with pytest.raises(ValueError, match="boom"):
+        x.take_then_fail()
+    with pytest.raises(RuntimeError, match="was moved"):
+        x.value()
+
+
+@pytest.mark.parametrize("borrow_method", ["borrow", "borrow_mut"])
+def test_moves_refuses_while_borrowed(borrow_method: str) -> None:
+    x = MovableBox(Box())
+    with getattr(x, borrow_method)():
+        with pytest.raises(RuntimeError, match="cannot move"):
+            x.into_box_add()
+
+    assert x.value() == 0  # still valid, function never ran
