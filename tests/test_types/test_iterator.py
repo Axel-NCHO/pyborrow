@@ -4,7 +4,7 @@ import pytest
 
 from pyborrow import Owned
 from pyborrow import Ref
-from pyborrow.types import Iterator
+from pyborrow.types.iter import Iterator
 
 # --- iteration, mapping, filtering ---
 

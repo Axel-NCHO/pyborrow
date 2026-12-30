@@ -14,7 +14,7 @@ from pyborrow.own import Borrowable
 from pyborrow.own import moves
 from pyborrow.own import moves_cls_bound
 from pyborrow.own import mutates_wait
-from pyborrow.types import FnMut
+from pyborrow.types.func import FnMut
 
 
 class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):

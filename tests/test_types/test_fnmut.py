@@ -1,7 +1,7 @@
 from threading import Thread
 from time import sleep
 
-from pyborrow.types import FnMut
+from pyborrow.types.func import FnMut
 
 
 def test_fn_mut_concurrent_calls() -> None:
