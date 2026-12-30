@@ -101,6 +101,16 @@ def reads_wait[T, **P, R](
     return method
 
 
+def reads_wait_cls_bound[T, **P, R](
+    fn: Callable[Concatenate[Ref[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_wait() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method
+
+
 def mutates_wait[T, **P, R](
     fn: Callable[Concatenate[Any, MutableRef[T], P], R],
 ) -> Callable[Concatenate[Owned[T], P], R]:
@@ -113,6 +123,16 @@ def mutates_wait[T, **P, R](
     return method
 
 
+def mutates_wait_cls_bound[T, **P, R](
+    fn: Callable[Concatenate[MutableRef[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_mut_wait() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method
+
+
 def moves[O: Owned[Any], **P, R](
     fn: Callable[Concatenate[Any, Moved[O], P], R],
 ) -> Callable[Concatenate[O, P], R]:
@@ -120,5 +140,14 @@ def moves[O: Owned[Any], **P, R](
 
     def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
         return cast(R, getattr(type(self), name)(self.move(), *args, **kwargs))
+
+    return method
+
+
+def moves_cls_bound[O: Owned[Any], **P, R](
+    fn: Callable[Concatenate[Moved[O], P], R],
+) -> Callable[Concatenate[O, P], R]:
+    def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        return fn(self.move(), *args, **kwargs)
 
     return method
