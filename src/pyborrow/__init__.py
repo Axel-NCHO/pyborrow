@@ -47,7 +47,12 @@ class MyOwnedIterator(OwnedIterator[Owned[int], MyIterator]):
 
 
 def main() -> None:
+    iter_map()
+    iter_filter()
+    into_iter()
+    from_iter()
     collect()
+    fn_mut()
 
 
 def iter_map() -> None:
@@ -55,9 +60,9 @@ def iter_map() -> None:
         MyIterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)]),
         MyIterator,
     )
-    doubled = it.map(lambda x: ~x * 2)  # 'it' moved
+    doubled = it.map(lambda x: Owned(~x * 2))  # 'it' moved
     for i in doubled:  # 'doubled' moved
-        print(i)
+        print(~i)
 
 
 def iter_filter() -> None:

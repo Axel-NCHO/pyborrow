@@ -17,15 +17,15 @@ from pyborrow.own import mutates_wait
 from pyborrow.types import FnMut
 
 
-class Iterator[Item](builtin_iterator[Item], ABC):
+class Iterator[Item: Borrowable[Any]](builtin_iterator[Item], ABC):
     @classmethod
     def _next(cls, self: MutableRef[Self]) -> Item | None:
         return next(~self, None)
 
     @classmethod
-    def _map[O](
-        cls, moved: Moved[OwnedIterator[Item, Self]], fn: Callable[[Item], O]
-    ) -> OwnedMap[O, Map[Item, O]]:
+    def _map[B: Borrowable[Any]](
+        cls, moved: Moved[OwnedIterator[Item, Self]], fn: Callable[[Item], B]
+    ) -> OwnedMap[B, Map[Item, B]]:
         return OwnedMap(Map(FnMut(fn), moved), Map)
 
     @classmethod
@@ -41,15 +41,15 @@ class Iterator[Item](builtin_iterator[Item], ABC):
         return moved.take()
 
     @classmethod
-    def _collect[T, C](
+    def _collect[B: Borrowable[Any], C](
         cls,
-        moved: Moved[OwnedIterator[T, Self]],
-        from_iter: Callable[[Moved[OwnedIntoIterator[T]]], C],
+        moved: Moved[OwnedIterator[B, Self]],
+        from_iter: Callable[[Moved[OwnedIntoIterator[B]]], C],
     ) -> C:
         return from_iter(moved)
 
 
-class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
+class OwnedIterator[Item: Borrowable[Any], I: Iterator[Any]](Owned[I], ABC):
     __slots__ = "__type"
 
     def __init__(self, iter: I, t: type[I]) -> None:
@@ -59,8 +59,11 @@ class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
     def next(self) -> Item | None:
         return mutates_wait(self.__type._next)(self)
 
-    def map[O](self, fn: Callable[[Item], O]) -> OwnedMap[O, Map[Item, O]]:
-        return moves(self.__type._map)(self, fn)
+    def map[T, O: Owned[Any] | Ref[Any]](
+        self: OwnedIterator[Owned[T] | Ref[T], Any], fn: Callable[[Item], O]
+    ) -> OwnedMap[O, Map[Item, O]]:
+        _map: OwnedMap[O, Map[Item, O]] = moves(self.__type._map)(self, fn)
+        return _map
 
     @overload
     def filter[T](
@@ -100,23 +103,25 @@ class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
         return items()
 
 
-class IntoIterator[Item](Protocol):
+class IntoIterator[Item: Owned[Any] | Ref[Any]](Protocol):
     @classmethod
     def _into_iter(
         cls, moved: Moved[Owned[Self]]
     ) -> OwnedIterator[Item, Any]: ...
 
 
-class OwnedIntoIterator[Item](Protocol):
+class OwnedIntoIterator[Item: Owned[Any] | Ref[Any]](Protocol):
     def into_iter(self) -> OwnedIterator[Item, Any]: ...
 
 
-class OwnedFromIterator[Item](Protocol):
+class OwnedFromIterator[Item: Owned[Any] | Ref[Any]](Protocol):
     @classmethod
     def from_iter(cls, into_iter: Moved[OwnedIntoIterator[Item]]) -> Self: ...
 
 
-class Map[I, Item](Iterator[Item]):
+class Map[I: Owned[Any] | Ref[Any], Item: Owned[Any] | Ref[Any]](
+    Iterator[Item]
+):
     __slots__ = "__map"
 
     def __init__(
@@ -128,7 +133,9 @@ class Map[I, Item](Iterator[Item]):
         return next(self.__map)
 
 
-class OwnedMap[Item, M: Map[Any, Any]](OwnedIterator[Item, M]):
+class OwnedMap[Item: Owned[Any] | Ref[Any], M: Map[Any, Any]](
+    OwnedIterator[Item, M]
+):
     pass
 
 
