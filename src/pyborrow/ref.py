@@ -6,6 +6,7 @@ from threading import Lock
 from threading import get_ident
 from types import TracebackType
 from typing import Self
+from typing import cast
 from typing import override
 from weakref import WeakValueDictionary
 
@@ -49,7 +50,7 @@ class Ref[T]:
         self._check = check
 
     def __invert__(self) -> T:
-        if self._owner is None or self._released:
+        if not self.is_active():
             raise RuntimeError("borrow is not active")
         return self._val
 
@@ -64,6 +65,14 @@ class Ref[T]:
         tb: TracebackType | None = None,
     ) -> None:
         self.release()
+
+    def is_active(self) -> bool:
+        return self._owner is not None and not self._released
+
+    def ensure_is_active(self) -> None:
+        if self.is_active():
+            return
+        raise RuntimeError("borrow is not active")
 
     def take(self) -> None:
         s = self._state
@@ -85,11 +94,26 @@ class Ref[T]:
     def release(self) -> None:
         s = self._state
         with s.cond:
-            if self._owner is None or self._released:
+            if not self.is_active():
                 return
+            self._owner = cast(
+                int, self._owner
+            )  # active means owner is not None
             self._drop(s, self._owner)
             self._released = True
             s.cond.notify_all()
+
+    def borrow(self) -> Ref[Self]:
+        return borrow(self, check=self.ensure_is_active)
+
+    def borrow_mut(self) -> MutableRef[Self]:
+        return borrow_mut(self, check=self.ensure_is_active)
+
+    def borrow_wait(self) -> Ref[Self]:
+        return borrow_wait(self, check=self.ensure_is_active)
+
+    def borrow_mut_wait(self) -> MutableRef[Self]:
+        return borrow_mut_wait(self, check=self.ensure_is_active)
 
     def _acquire(self, s: _State, me: int) -> None:
         raise NotImplementedError

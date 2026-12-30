@@ -1,12 +1,16 @@
 from abc import ABC
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Iterator as builtin_iterator
 from typing import Any
 from typing import Self
+from typing import overload
 
 from pyborrow import Moved
 from pyborrow import MutableRef
 from pyborrow import Owned
+from pyborrow import Ref
+from pyborrow.own import Borrowable
 from pyborrow.own import moves
 from pyborrow.own import mutates_wait
 from pyborrow.types import FnMut
@@ -23,8 +27,18 @@ class Iterator[Item](builtin_iterator[Item], ABC):
     ) -> OwnedMap[O, Map[Item, O]]:
         return OwnedMap(Map(FnMut(fn), moved), Map)
 
+    @classmethod
+    def _filter[T: Owned[Any] | Ref[Any]](
+        cls,
+        moved: Moved[OwnedIterator[T, Any]],
+        fn: Callable[[Ref[Any]], bool],
+    ) -> OwnedFilter[T, Filter[T]]:
+        return OwnedFilter(Filter(FnMut(fn), moved), Filter)
+
 
 class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
+    __slots__ = "__type"
+
     def __init__(self, iter: I, t: type[I]) -> None:
         super().__init__(iter)
         self.__type: type[I] = t
@@ -35,10 +49,34 @@ class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
     def map[O](self, fn: Callable[[Item], O]) -> OwnedMap[O, Map[Item, O]]:
         return moves(self.__type._map)(self, fn)
 
+    @overload
+    def filter[T](
+        self: OwnedIterator[Owned[T], Any], fn: Callable[[Ref[T]], bool]
+    ) -> OwnedFilter[Owned[T], Filter[Owned[T]]]: ...
+
+    @overload
+    def filter[T](
+        self: OwnedIterator[Ref[T], Any], fn: Callable[[Ref[Ref[T]]], bool]
+    ) -> OwnedFilter[Ref[T], Filter[Ref[T]]]: ...
+
+    @overload
+    def filter[T](
+        self: OwnedIterator[Borrowable[T], Any], fn: Callable[[Ref[T]], bool]
+    ) -> OwnedFilter[Borrowable[T], Filter[Borrowable[T]]]: ...
+
+    def filter(
+        self: OwnedIterator[Borrowable[Any], Any],
+        fn: Callable[[Ref[Any]], bool],
+    ) -> OwnedFilter[Any, Filter[Any]]:
+        _filter: OwnedFilter[Any, Filter[Any]] = moves(self.__type._filter)(
+            self, fn
+        )
+        return _filter
+
     def __iter__(self) -> builtin_iterator[Item]:
         owned = self.move().take()
 
-        def items():
+        def items() -> Generator[Any]:
             with owned.borrow_mut_wait() as ref:
                 yield from ~ref
 
@@ -46,14 +84,42 @@ class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
 
 
 class Map[I, Item](Iterator[Item]):
+    __slots__ = "__map"
+
     def __init__(
-        self, fn: FnMut[[I], Item], iter: Moved[OwnedIterator[I, Iterator]]
+        self, fn: FnMut[[I], Item], iter: Moved[OwnedIterator[I, Iterator[I]]]
     ) -> None:
-        self.__map = map(fn, iter.take().get())
+        self.__map = map(fn, iter.take())
 
     def __next__(self) -> Item:
         return next(self.__map)
 
 
-class OwnedMap[Item, M: Map](OwnedIterator[Item, M]):
+class OwnedMap[Item, M: Map[Any, Any]](OwnedIterator[Item, M]):
+    pass
+
+
+class Filter[Item: Owned[Any] | Ref[Any]](Iterator[Item]):
+    __slots__ = ("__iter", "__fn")
+
+    def __init__(
+        self,
+        fn: FnMut[[Ref[Any]], bool],
+        moved: Moved[OwnedIterator[Item, Iterator[Item]]],
+    ) -> None:
+        self.__fn = fn
+        self.__iter = moved.take()
+
+    def __next__(self) -> Item:
+        while (item := self.__iter.next()) is not None:
+            with item.borrow_wait() as ref:
+                keep = self.__fn(ref)
+            if keep:
+                return item
+        raise StopIteration
+
+
+class OwnedFilter[Item: Owned[Any] | Ref[Any], F: Filter[Any]](
+    OwnedIterator[Item, F]
+):
     pass

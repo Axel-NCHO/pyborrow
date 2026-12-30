@@ -30,7 +30,9 @@ class Box:
         self.val = val
 
     @classmethod
-    def add(cls, ref: MutableRef[Self], amount=1, *, times=1) -> None:
+    def add(
+        cls, ref: MutableRef[Self], amount: int = 1, *, times: int = 1
+    ) -> None:
         (~ref).val += amount * times
 
     @classmethod
@@ -42,23 +44,23 @@ class Box:
         raise ValueError("boom")
 
     @classmethod
-    def call(cls, ref: Ref[Self], fn: Callable[..., Any]) -> None:
+    def call(cls, ref: Ref[Self], fn: Callable[..., Any]) -> Any:
         return fn()
 
     @classmethod
     def into_box_add(
-        cls, moved: Moved[OwnedBox], amount=1, *, times=1
+        cls, moved: Moved[OwnedBox], amount: int = 1, *, times: int = 1
     ) -> OwnedBox:
         owned = moved.take()
         owned.add(amount, times=times)
         return owned
 
     @classmethod
-    def ignore(cls, moved: Moved[OwnedBox]):
+    def ignore(cls, moved: Moved[OwnedBox]) -> None:
         pass
 
     @classmethod
-    def take_then_fail(cls, moved: Moved[OwnedBox]):
+    def take_then_fail(cls, moved: Moved[OwnedBox]) -> None:
         moved.take()
         raise ValueError("boom")
 

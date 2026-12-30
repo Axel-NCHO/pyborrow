@@ -76,6 +76,9 @@ class Owned[T]:
         return cast(T, self.__obj)
 
 
+type Borrowable[T] = Owned[T] | Ref[T]
+
+
 def reads_wait[T, **P, R](
     fn: Callable[Concatenate[Ref[T], P], R],
 ) -> Callable[Concatenate[Owned[T], P], R]:
