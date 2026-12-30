@@ -3,6 +3,7 @@ from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator as builtin_iterator
 from typing import Any
+from typing import Protocol
 from typing import Self
 from typing import overload
 
@@ -34,6 +35,10 @@ class Iterator[Item](builtin_iterator[Item], ABC):
         fn: Callable[[Ref[Any]], bool],
     ) -> OwnedFilter[T, Filter[T]]:
         return OwnedFilter(Filter(FnMut(fn), moved), Filter)
+
+    @classmethod
+    def _into_iter[O: OwnedIterator[Any, Any]](cls, moved: Moved[O]) -> O:
+        return moved.take()
 
 
 class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
@@ -73,6 +78,9 @@ class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
         )
         return _filter
 
+    def into_iter(self) -> Self:
+        return moves(self.__type._into_iter)(self)
+
     def __iter__(self) -> builtin_iterator[Item]:
         owned = self.move().take()
 
@@ -81,6 +89,22 @@ class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
                 yield from ~ref
 
         return items()
+
+
+class IntoIterator[Item](Protocol):
+    @classmethod
+    def _into_iter(
+        cls, moved: Moved[Owned[Self]]
+    ) -> OwnedIterator[Item, Any]: ...
+
+
+class OwnedIntoIterator[Item](Protocol):
+    def into_iter(self) -> OwnedIterator[Item, Any]: ...
+
+
+class OwnedFromIterator[Item](Protocol):
+    @classmethod
+    def from_iter(cls, into_iter: Moved[OwnedIntoIterator[Item]]) -> Self: ...
 
 
 class Map[I, Item](Iterator[Item]):
