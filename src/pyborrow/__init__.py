@@ -47,7 +47,7 @@ class MyOwnedIterator(OwnedIterator[Owned[int], MyIterator]):
 
 
 def main() -> None:
-    from_iter()
+    collect()
 
 
 def iter_map() -> None:
@@ -95,6 +95,20 @@ def from_iter() -> None:
         return type_.from_iter(it.move())
 
     it2 = _from_iter(MyOwnedIterator)
+    for item in it2:
+        print(~item)
+
+
+def collect() -> None:
+    it = MyOwnedIterator(
+        MyIterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)]),
+        MyIterator,
+    )
+    it2 = (
+        it.filter(lambda x: ~x % 2 == 0)
+        .map(lambda x: Owned(~x * 2))
+        .collect(MyOwnedIterator.from_iter)
+    )
     for item in it2:
         print(~item)
 

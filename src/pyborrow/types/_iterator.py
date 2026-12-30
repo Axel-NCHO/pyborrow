@@ -29,16 +29,24 @@ class Iterator[Item](builtin_iterator[Item], ABC):
         return OwnedMap(Map(FnMut(fn), moved), Map)
 
     @classmethod
-    def _filter[T: Owned[Any] | Ref[Any]](
+    def _filter[B: Borrowable[Any]](
         cls,
-        moved: Moved[OwnedIterator[T, Any]],
+        moved: Moved[OwnedIterator[B, Any]],
         fn: Callable[[Ref[Any]], bool],
-    ) -> OwnedFilter[T, Filter[T]]:
+    ) -> OwnedFilter[B, Filter[B]]:
         return OwnedFilter(Filter(FnMut(fn), moved), Filter)
 
     @classmethod
     def _into_iter[O: OwnedIterator[Any, Any]](cls, moved: Moved[O]) -> O:
         return moved.take()
+
+    @classmethod
+    def _collect[T, C](
+        cls,
+        moved: Moved[OwnedIterator[T, Self]],
+        from_iter: Callable[[Moved[OwnedIntoIterator[T]]], C],
+    ) -> C:
+        return from_iter(moved)
 
 
 class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
@@ -64,22 +72,23 @@ class OwnedIterator[Item, I: Iterator[Any]](Owned[I], ABC):
         self: OwnedIterator[Ref[T], Any], fn: Callable[[Ref[Ref[T]]], bool]
     ) -> OwnedFilter[Ref[T], Filter[Ref[T]]]: ...
 
-    @overload
-    def filter[T](
-        self: OwnedIterator[Borrowable[T], Any], fn: Callable[[Ref[T]], bool]
-    ) -> OwnedFilter[Borrowable[T], Filter[Borrowable[T]]]: ...
-
-    def filter(
-        self: OwnedIterator[Borrowable[Any], Any],
+    def filter[B: Borrowable[Any]](
+        self: OwnedIterator[B, Any],
         fn: Callable[[Ref[Any]], bool],
     ) -> OwnedFilter[Any, Filter[Any]]:
-        _filter: OwnedFilter[Any, Filter[Any]] = moves(self.__type._filter)(
+        _filter: OwnedFilter[B, Filter[B]] = moves(self.__type._filter)(
             self, fn
         )
         return _filter
 
     def into_iter(self) -> Self:
         return moves(self.__type._into_iter)(self)
+
+    def collect[C](
+        self,
+        from_iter: Callable[[Moved[OwnedIntoIterator[Item]]], C],
+    ) -> C:
+        return moves(self.__type._collect)(self, from_iter)
 
     def __iter__(self) -> builtin_iterator[Item]:
         owned = self.move().take()
