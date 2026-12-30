@@ -39,10 +39,20 @@ class Owned[T]:
     def __invert__(self) -> T:
         return self.get()
 
+    def __eq__(self, value: object, /) -> bool:
+        if isinstance(value, Owned):
+            return bool(value.get() == self.get())
+        if isinstance(value, type(self.get())):
+            return bool(value == self.get())
+        return NotImplemented
+
     def move(self) -> Moved[Self]:
         with not_borrowed(self.__obj):
             self.get()  # raises if already moved
             new = copy(self)  # skip the subclass __init__
+            if self.__obj is self:
+                new.__obj = cast(T, new)
+                getattr(self, "__dict__", {}).clear()
             self.__valid = False
             self.__obj = None
         return Moved(new)
@@ -80,29 +90,35 @@ type Borrowable[T] = Owned[T] | Ref[T]
 
 
 def reads_wait[T, **P, R](
-    fn: Callable[Concatenate[Ref[T], P], R],
+    fn: Callable[Concatenate[Any, Ref[T], P], R],
 ) -> Callable[Concatenate[Owned[T], P], R]:
+    name = cast(Any, fn).__name__
+
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_wait() as ref:
-            return fn(ref, *args, **kwargs)
+            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
 
     return method
 
 
 def mutates_wait[T, **P, R](
-    fn: Callable[Concatenate[MutableRef[T], P], R],
+    fn: Callable[Concatenate[Any, MutableRef[T], P], R],
 ) -> Callable[Concatenate[Owned[T], P], R]:
+    name = cast(Any, fn).__name__
+
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_mut_wait() as ref:
-            return fn(ref, *args, **kwargs)
+            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
 
     return method
 
 
 def moves[O: Owned[Any], **P, R](
-    fn: Callable[Concatenate[Moved[O], P], R],
+    fn: Callable[Concatenate[Any, Moved[O], P], R],
 ) -> Callable[Concatenate[O, P], R]:
+    name = cast(Any, fn).__name__
+
     def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        return fn(self.move(), *args, **kwargs)
+        return cast(R, getattr(type(self), name)(self.move(), *args, **kwargs))
 
     return method

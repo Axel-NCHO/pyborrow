@@ -1,9 +1,6 @@
-from collections.abc import Iterable
-from collections.abc import Iterator as builtin_iterator
 from threading import Thread
 from time import sleep
 from typing import Any
-from typing import Self
 
 from .own import Moved
 from .own import Owned
@@ -14,10 +11,9 @@ from .ref import borrow_mut
 from .ref import borrow_mut_wait
 from .ref import borrow_wait
 from .types import FnMut
+from .types import FromIterator
+from .types import IntoIterator
 from .types import Iterator
-from .types import OwnedFromIterator
-from .types import OwnedIntoIterator
-from .types import OwnedIterator
 
 __all__ = (
     "Moved",
@@ -31,21 +27,6 @@ __all__ = (
 )
 
 
-class MyIterator(Iterator[Owned[int]]):
-    def __init__(self, iterable: Iterable[Owned[int]]) -> None:
-        self.__nums: builtin_iterator[Owned[int]] = iter(iterable)
-
-    def __next__(self) -> Owned[int]:
-        return next(self.__nums)
-
-
-class MyOwnedIterator(OwnedIterator[Owned[int], MyIterator]):
-    @classmethod
-    def from_iter(cls, into_iter: Moved[OwnedIntoIterator[Owned[int]]]) -> Self:
-        source = into_iter.take().into_iter()
-        return cls(MyIterator(source), MyIterator)
-
-
 def main() -> None:
     iter_map()
     iter_filter()
@@ -56,32 +37,23 @@ def main() -> None:
 
 
 def iter_map() -> None:
-    it = MyOwnedIterator(
-        MyIterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)]),
-        MyIterator,
-    )
+    it = Iterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)])
     doubled = it.map(lambda x: Owned(~x * 2))  # 'it' moved
     for i in doubled:  # 'doubled' moved
         print(~i)
 
 
 def iter_filter() -> None:
-    it = MyOwnedIterator(
-        MyIterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)]),
-        MyIterator,
-    )
+    it = Iterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)])
     odd = it.filter(lambda x: ~x % 2 == 1)  # 'it' moved
     for i in odd:  # 'even' moved
         print(~i)
 
 
 def into_iter() -> None:
-    it = MyOwnedIterator(
-        MyIterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)]),
-        MyIterator,
-    )
+    it = Iterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)])
 
-    def _into_iter(into_iter: OwnedIntoIterator[Owned[int]]) -> None:
+    def _into_iter(into_iter: IntoIterator[Owned[int]]) -> None:
         for item in into_iter.into_iter():
             print(~item)
 
@@ -89,33 +61,28 @@ def into_iter() -> None:
 
 
 def from_iter() -> None:
-    it = MyOwnedIterator(
-        MyIterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)]),
-        MyIterator,
-    )
+    it = Iterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)])
 
-    def _from_iter[O: OwnedFromIterator[Any]](
+    def _from_iter[O: FromIterator[Any]](
         type_: type[O],
     ) -> O:
         return type_.from_iter(it.move())
 
-    it2 = _from_iter(MyOwnedIterator)
+    it2 = _from_iter(Iterator)
     for item in it2:
         print(~item)
 
 
 def collect() -> None:
-    it = MyOwnedIterator(
-        MyIterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)]),
-        MyIterator,
-    )
+    it = Iterator([Owned(1), Owned(2), Owned(3), Owned(4), Owned(5)])
     it2 = (
         it.filter(lambda x: ~x % 2 == 0)
         .map(lambda x: Owned(~x * 2))
-        .collect(MyOwnedIterator.from_iter)
+        .collect(Iterator[Owned[int]].from_iter)
     )
     for item in it2:
         print(~item)
+    it2.get()
 
 
 def fn_mut() -> None:
