@@ -297,10 +297,14 @@ class Ref[T](ABC):
         s = self._state
         me = get_ident()
         with s.cond:
-            if self._owner is not None:
+            if self._owner is not None or self._released:
                 panic_display("refs are single use")
             self._acquire(s, me)
             try:
+                # _acquire may have waited and let go of the lock,
+                # so the ref could have been taken or moved meanwhile
+                if self._owner is not None or self._released:
+                    panic_display("refs are single use")
                 # for Owned, tie the Ref to the validiy of the Owned
                 if self._check is not None:
                     self._check()
@@ -414,15 +418,18 @@ class MutableRef[T](Ref[T]):
         with reborrows.cond:
             s = self._state
             with s.cond:
-                self.ensure_is_active()
-                if self._owner != get_ident():
+                if self._released:
+                    panic_display("cannot move a released or moved ref")
+                # a never-taken ref has no owner and holds no lock
+                if self._owner not in (None, get_ident()):
                     panic_display("only the owning thread can move a ref")
                 if reborrows.writer is not None or reborrows.readers:
                     panic_display("cannot move a ref while it is borrowed")
 
                 new = type(self)(self._val, wait=self._wait, check=self._check)
                 new._owner = self._owner
-                new._pending_enter = True  # lets `with new:` work
+                # only an already-active ref skips take() on `with`
+                new._pending_enter = self._owner is not None
                 self._released = True  # deactivate the old ref
                 return Moved(new)
 
