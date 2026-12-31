@@ -4,6 +4,7 @@ from collections.abc import Callable
 from collections.abc import Generator
 from contextlib import contextmanager
 from copy import copy
+from functools import wraps
 from threading import Condition
 from threading import Lock
 from threading import get_ident
@@ -126,7 +127,7 @@ type Borrowable[T] = Owned[T] | Ref[T]
 
 
 def reads_wait[T, **P, R](
-    fn: Callable[Concatenate[Any, Ref[T], P], R],
+    fn: Callable[Concatenate[Any, ImmutableRef[T], P], R],
 ) -> Callable[Concatenate[Owned[T], P], R]:
     name = cast(Any, fn).__name__
 
@@ -137,9 +138,11 @@ def reads_wait[T, **P, R](
     return method
 
 
-def reads_wait_cls_bound[T, **P, R](
-    fn: Callable[Concatenate[Ref[T], P], R],
+def reads_wait_fn[T, **P, R](
+    fn: Callable[Concatenate[ImmutableRef[T], P], R],
 ) -> Callable[Concatenate[Owned[T], P], R]:
+
+    @wraps(fn)
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_wait() as ref:
             return fn(ref, *args, **kwargs)
@@ -159,9 +162,11 @@ def mutates_wait[T, **P, R](
     return method
 
 
-def mutates_wait_cls_bound[T, **P, R](
+def mutates_wait_fn[T, **P, R](
     fn: Callable[Concatenate[MutableRef[T], P], R],
 ) -> Callable[Concatenate[Owned[T], P], R]:
+
+    @wraps(fn)
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_mut_wait() as ref:
             return fn(ref, *args, **kwargs)
@@ -180,9 +185,11 @@ def moves[O: Owned[Any], **P, R](
     return method
 
 
-def moves_cls_bound[O: Owned[Any], **P, R](
+def moves_fn[O: Owned[Any], **P, R](
     fn: Callable[Concatenate[Moved[O], P], R],
 ) -> Callable[Concatenate[O, P], R]:
+
+    @wraps(fn)
     def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
         return fn(self.move(), *args, **kwargs)
 
@@ -378,6 +385,11 @@ class MutableRef[T](Ref[T]):
     @override
     def _drop(self, s: _State, owner: int) -> None:
         s.writer = None
+
+
+type ImmutableBorrowFunc[T, **P] = Callable[Concatenate[T, P], ImmutableRef[T]]
+type MutableBorrowFunc[T, **P] = Callable[Concatenate[T, P], MutableRef[T]]
+type BorrowFunc[T, **P] = ImmutableBorrowFunc[T, P] | MutableBorrowFunc[T, P]
 
 
 def borrow_mut[T](

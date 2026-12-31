@@ -12,7 +12,7 @@ from pyborrow.borrow import Moved
 from pyborrow.borrow import MutableRef
 from pyborrow.borrow import Owned
 from pyborrow.borrow import moves
-from pyborrow.borrow import moves_cls_bound
+from pyborrow.borrow import moves_fn
 from pyborrow.borrow import mutates_wait
 from pyborrow.types.func import FnMut
 
@@ -90,7 +90,7 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
         self: Iterator[B],
         fn: Callable[[ImmutableRef[Any]], bool],
     ) -> Iterator[B]:
-        return moves_cls_bound(self._filter)(self, fn)
+        return moves_fn(self._filter)(self, fn)
 
 
 class IntoIterator[Item: Borrowable[Any]](Protocol):
