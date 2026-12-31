@@ -6,14 +6,14 @@ from typing import Protocol
 from typing import Self
 from typing import overload
 
-from pyborrow import Moved
-from pyborrow import MutableRef
-from pyborrow import Owned
-from pyborrow import Ref
-from pyborrow.own import Borrowable
-from pyborrow.own import moves
-from pyborrow.own import moves_cls_bound
-from pyborrow.own import mutates_wait
+from pyborrow.borrow import Borrowable
+from pyborrow.borrow import ImmutableRef
+from pyborrow.borrow import Moved
+from pyborrow.borrow import MutableRef
+from pyborrow.borrow import Owned
+from pyborrow.borrow import moves
+from pyborrow.borrow import moves_cls_bound
+from pyborrow.borrow import mutates_wait
 from pyborrow.types.func import FnMut
 
 
@@ -43,7 +43,7 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
     def _filter[B: Borrowable[Any]](
         cls,
         moved: Moved[Iterator[B]],
-        fn: Callable[[Ref[Any]], bool],
+        fn: Callable[[ImmutableRef[Any]], bool],
     ) -> Iterator[B]:
         pred = FnMut(fn)
 
@@ -77,17 +77,18 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
 
     @overload
     def filter[T](
-        self: Iterator[Owned[T]], fn: Callable[[Ref[T]], bool]
+        self: Iterator[Owned[T]], fn: Callable[[ImmutableRef[T]], bool]
     ) -> Iterator[Owned[T]]: ...
 
     @overload
     def filter[T](
-        self: Iterator[Ref[T]], fn: Callable[[Ref[Ref[T]]], bool]
-    ) -> Iterator[Ref[T]]: ...
+        self: Iterator[ImmutableRef[T]],
+        fn: Callable[[ImmutableRef[ImmutableRef[T]]], bool],
+    ) -> Iterator[ImmutableRef[T]]: ...
 
     def filter[B: Borrowable[Any]](
         self: Iterator[B],
-        fn: Callable[[Ref[Any]], bool],
+        fn: Callable[[ImmutableRef[Any]], bool],
     ) -> Iterator[B]:
         return moves_cls_bound(self._filter)(self, fn)
 

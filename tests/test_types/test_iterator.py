@@ -2,8 +2,8 @@ from collections.abc import Generator
 
 import pytest
 
-from pyborrow import Owned
-from pyborrow import Ref
+from pyborrow.borrow import Owned
+from pyborrow.borrow import Ref
 from pyborrow.types.iter import Iterator
 
 # --- iteration, mapping, filtering ---

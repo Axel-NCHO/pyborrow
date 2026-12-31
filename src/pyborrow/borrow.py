@@ -1,0 +1,413 @@
+from abc import ABC
+from abc import abstractmethod
+from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import contextmanager
+from copy import copy
+from threading import Condition
+from threading import Lock
+from threading import get_ident
+from types import TracebackType
+from typing import Any
+from typing import Concatenate
+from typing import Self
+from typing import cast
+from typing import final
+from typing import override
+from weakref import WeakValueDictionary
+
+IMMUTABLE = (type(None), bool, int, float, str, bytes)
+
+
+class Moved[O]:
+    __slots__ = ("__owned",)
+
+    def __init__(self, owned: O) -> None:
+        self.__owned: O | None = owned
+
+    def take(self) -> O:
+        if (owned := self.__owned) is None:
+            raise RuntimeError("owned value was already taken after move")
+        self.__owned = None
+        return owned
+
+
+class Clone(ABC):
+    @abstractmethod
+    def _clone(self) -> Self:
+        raise NotImplementedError
+
+    @final
+    def clone(self) -> Self:
+        obj: Self = self._clone()
+        actually_cloned = self is not obj
+
+        if (
+            isinstance(self, Owned)
+            and isinstance(obj, Owned)
+            and type(self.get()) not in IMMUTABLE
+        ):
+            actually_cloned = actually_cloned and self.get() is not obj.get()
+
+        if not actually_cloned:
+            raise RuntimeError("clone must produce a different object")
+
+        return obj
+
+
+def clone[T: None | int | bool | float | str | bytes](obj: T, /) -> T:
+    return obj  # these are immutable anyway
+
+
+def clone_owned[T: None | int | bool | float | str | bytes](
+    obj: Owned[T], /
+) -> Owned[T]:
+    return Owned(clone(obj.get()))
+
+
+class Owned[T]:
+    __slots__ = ("__obj", "__valid")
+
+    def __init__(self, obj: T) -> None:
+        self.__obj: T | None = obj
+        self.__valid = True
+
+    def __invert__(self) -> T:
+        return self.get()
+
+    def __eq__(self, value: object, /) -> bool:
+        if isinstance(value, Owned):
+            return bool(value.get() == self.get())
+        if isinstance(value, type(self.get())):
+            return bool(value == self.get())
+        return NotImplemented
+
+    def move(self) -> Moved[Self]:
+        with not_borrowed(self.__obj):
+            self.get()  # raises if already moved
+            new = copy(self)  # skip the subclass __init__
+            if self.__obj is self:
+                new.__obj = cast(T, new)
+                getattr(self, "__dict__", {}).clear()
+            self.__valid = False
+            self.__obj = None
+        return Moved(new)
+
+    @contextmanager
+    def destroy(self) -> Generator[Self]:
+        try:
+            yield self
+        finally:
+            self.move()
+
+    def get(self) -> T:
+        if not self.__valid:
+            raise RuntimeError("value was moved")
+
+        return self.__get()
+
+    def borrow(self) -> ImmutableRef[T]:
+        return borrow(self.get(), check=self.get)
+
+    def borrow_mut(self) -> MutableRef[T]:
+        return borrow_mut(self.get(), check=self.get)
+
+    def borrow_wait(self) -> ImmutableRef[T]:
+        return borrow_wait(self.get(), check=self.get)
+
+    def borrow_mut_wait(self) -> MutableRef[T]:
+        return borrow_mut_wait(self.get(), check=self.get)
+
+    def __get(self) -> T:
+        return cast(T, self.__obj)
+
+
+type Borrowable[T] = Owned[T] | Ref[T]
+
+
+def reads_wait[T, **P, R](
+    fn: Callable[Concatenate[Any, Ref[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    name = cast(Any, fn).__name__
+
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_wait() as ref:
+            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
+
+    return method
+
+
+def reads_wait_cls_bound[T, **P, R](
+    fn: Callable[Concatenate[Ref[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_wait() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method
+
+
+def mutates_wait[T, **P, R](
+    fn: Callable[Concatenate[Any, MutableRef[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    name = cast(Any, fn).__name__
+
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_mut_wait() as ref:
+            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
+
+    return method
+
+
+def mutates_wait_cls_bound[T, **P, R](
+    fn: Callable[Concatenate[MutableRef[T], P], R],
+) -> Callable[Concatenate[Owned[T], P], R]:
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_mut_wait() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method
+
+
+def moves[O: Owned[Any], **P, R](
+    fn: Callable[Concatenate[Any, Moved[O], P], R],
+) -> Callable[Concatenate[O, P], R]:
+    name = cast(Any, fn).__name__
+
+    def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        return cast(R, getattr(type(self), name)(self.move(), *args, **kwargs))
+
+    return method
+
+
+def moves_cls_bound[O: Owned[Any], **P, R](
+    fn: Callable[Concatenate[Moved[O], P], R],
+) -> Callable[Concatenate[O, P], R]:
+    def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        return fn(self.move(), *args, **kwargs)
+
+    return method
+
+
+# --- refs ---
+
+
+class _State:
+    __slots__ = ("cond", "readers", "writer", "waiting_writers", "__weakref__")
+
+    def __init__(self) -> None:
+        self.cond = Condition()  # one lock per object
+        self.readers: dict[int, int] = {}  # thread -> count
+        self.writer: int | None = None  # owning thread
+        self.waiting_writers = 0
+
+
+_registry_lock = Lock()
+_registry: WeakValueDictionary[int, _State] = WeakValueDictionary()
+
+
+def _state_for(obj: object) -> _State:
+    with _registry_lock:
+        state = _registry.get(id(obj))
+        if state is None:
+            state = _registry[id(obj)] = _State()
+        return state
+
+
+class Ref[T](ABC):
+    __slots__ = ("_val", "_wait", "_state", "_owner", "_released", "_check")
+
+    def __init__(
+        self,
+        val: T,
+        wait: bool = False,
+        check: Callable[[], object] | None = None,
+    ) -> None:
+        self._val = val
+        self._wait = wait
+        self._state = _state_for(val)
+        self._owner: int | None = None
+        self._released = False
+        self._check = check
+
+    def __invert__(self) -> T:
+        if not self.is_active():
+            raise RuntimeError("borrow is not active")
+        return self._val
+
+    def __eq__(self, value: object, /) -> bool:
+        self.ensure_is_active()
+        if isinstance(value, Ref):
+            value.ensure_is_active()
+            return bool(self._val == value._val)
+        if isinstance(value, type(self._val)):
+            return self._val == value
+        return NotImplemented
+
+    def __enter__(self) -> Self:
+        self.take()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        tb: TracebackType | None = None,
+    ) -> None:
+        self.release()
+
+    def is_active(self) -> bool:
+        return self._owner is not None and not self._released
+
+    def ensure_is_active(self) -> None:
+        if self.is_active():
+            return
+        raise RuntimeError("borrow is not active")
+
+    def take(self) -> None:
+        s = self._state
+        me = get_ident()
+        with s.cond:
+            if self._owner is not None:
+                raise RuntimeError("refs are single use")
+            self._acquire(s, me)
+            try:
+                # for Owned, tie the Ref to the validiy of the Owned
+                if self._check is not None:
+                    self._check()
+            except RuntimeError:
+                self._drop(s, me)
+                s.cond.notify_all()
+                raise
+            self._owner = me
+
+    def release(self) -> None:
+        s = self._state
+        with s.cond:
+            if not self.is_active():
+                return
+            self._owner = cast(
+                int, self._owner
+            )  # active means owner is not None
+            self._drop(s, self._owner)
+            self._released = True
+            s.cond.notify_all()
+
+    def borrow(self) -> ImmutableRef[Self]:
+        self.ensure_is_active()
+        return borrow(self, check=self.ensure_is_active)
+
+    def borrow_mut(self) -> MutableRef[Self]:
+        self.ensure_is_active()
+        return borrow_mut(self, check=self.ensure_is_active)
+
+    def borrow_wait(self) -> ImmutableRef[Self]:
+        self.ensure_is_active()
+        return borrow_wait(self, check=self.ensure_is_active)
+
+    def borrow_mut_wait(self) -> MutableRef[Self]:
+        self.ensure_is_active()
+        return borrow_mut_wait(self, check=self.ensure_is_active)
+
+    @abstractmethod
+    def _acquire(self, s: _State, me: int) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def _drop(self, s: _State, owner: int) -> None:
+        raise NotImplementedError
+
+
+class ImmutableRef[T](Ref[T], Clone):
+    __slots__ = ()
+
+    @override
+    def _acquire(self, s: _State, me: int) -> None:
+        if self._wait and s.writer == me:
+            raise RuntimeError("would deadlock")
+
+        def available() -> bool:
+            return s.writer is None and (
+                me in s.readers or s.waiting_writers == 0
+            )
+
+        if self._wait:
+            s.cond.wait_for(available)
+        elif not available():
+            raise RuntimeError("object is already borrowed")
+
+        s.readers[me] = s.readers.get(me, 0) + 1
+
+    @override
+    def _drop(self, s: _State, owner: int) -> None:
+        s.readers[owner] -= 1
+        if s.readers[owner] == 0:
+            del s.readers[owner]
+
+    @override
+    def _clone(self) -> Self:
+        return cast(Self, borrow_wait(self._val, check=self._check))
+
+    def clone_no_wait(self) -> ImmutableRef[T]:
+        return cast(Self, borrow(self._val, check=self._check))
+
+
+class MutableRef[T](Ref[T]):
+    __slots__ = ()
+
+    @override
+    def _acquire(self, s: _State, me: int) -> None:
+        if self._wait and (s.writer == me or me in s.readers):
+            raise RuntimeError("would deadlock")
+
+        def available() -> bool:
+            return s.writer is None and not s.readers
+
+        if self._wait:
+            s.waiting_writers += 1
+            try:
+                s.cond.wait_for(available)
+            finally:
+                s.waiting_writers -= 1
+                s.cond.notify_all()
+        elif not available():
+            raise RuntimeError("object is already borrowed")
+
+        s.writer = me
+
+    @override
+    def _drop(self, s: _State, owner: int) -> None:
+        s.writer = None
+
+
+def borrow_mut[T](
+    obj: T, check: Callable[[], object] | None = None
+) -> MutableRef[T]:
+    return MutableRef(obj, check=check)
+
+
+def borrow[T](
+    obj: T, check: Callable[[], object] | None = None
+) -> ImmutableRef[T]:
+    return ImmutableRef(obj, check=check)
+
+
+def borrow_mut_wait[T](
+    obj: T, check: Callable[[], object] | None = None
+) -> MutableRef[T]:
+    return MutableRef(obj, wait=True, check=check)
+
+
+def borrow_wait[T](
+    obj: T, check: Callable[[], object] | None = None
+) -> ImmutableRef[T]:
+    return ImmutableRef(obj, wait=True, check=check)
+
+
+@contextmanager
+def not_borrowed(obj: object) -> Generator[None]:
+    s = _state_for(obj)
+    with s.cond:
+        if s.writer is not None or s.readers or s.waiting_writers:
+            raise RuntimeError("cannot move a borrowed value")
+        yield

@@ -1,9 +1,8 @@
 from collections.abc import Callable
 from contextlib import ExitStack
 
-from pyborrow import borrow_mut_wait
-
-_IMMUTABLE = (type(None), bool, int, float, str, bytes)
+from pyborrow.borrow import IMMUTABLE
+from pyborrow.borrow import borrow_mut_wait
 
 
 class FnMut[**P, O]:
@@ -14,7 +13,7 @@ class FnMut[**P, O]:
         targets = {}
         for cell in self.__fn.__closure__ or ():
             value = cell.cell_contents
-            target = cell if type(value) in _IMMUTABLE else value
+            target = cell if type(value) in IMMUTABLE else value
             targets[id(target)] = target
 
         with ExitStack() as stack:

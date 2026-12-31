@@ -5,30 +5,38 @@ from time import monotonic
 from time import sleep
 from typing import Any
 from typing import Self
+from typing import override
 
 import pytest
 
-from pyborrow import Moved
-from pyborrow.own import Owned
-from pyborrow.own import moves
-from pyborrow.own import mutates_wait
-from pyborrow.own import reads_wait
-from pyborrow.ref import MutableRef
-from pyborrow.ref import Ref
-from pyborrow.ref import borrow
-from pyborrow.ref import borrow_mut
-from pyborrow.ref import borrow_mut_wait
-from pyborrow.ref import borrow_wait
+from pyborrow.borrow import Clone
+from pyborrow.borrow import Moved
+from pyborrow.borrow import MutableRef
+from pyborrow.borrow import Owned
+from pyborrow.borrow import Ref
+from pyborrow.borrow import borrow
+from pyborrow.borrow import borrow_mut
+from pyborrow.borrow import borrow_mut_wait
+from pyborrow.borrow import borrow_wait
+from pyborrow.borrow import clone
+from pyborrow.borrow import moves
+from pyborrow.borrow import mutates_wait
+from pyborrow.borrow import reads_wait
 
 TIMEOUT = 2.0
 
 
-class Box(Owned["Box"]):
+class Box(Owned["Box"], Clone):
     __slots__ = "val"
 
     def __init__(self, val: int = 0) -> None:
         super().__init__(self)
         self.val = val
+
+    def __eq__(self, value: object, /) -> bool:
+        if isinstance(value, Box):
+            return self.val == value.val
+        return NotImplemented
 
     @classmethod
     def _add(
@@ -64,6 +72,10 @@ class Box(Owned["Box"]):
     def _take_then_fail(cls, moved: Moved[Self]) -> None:
         moved.take()
         raise ValueError("boom")
+
+    @override
+    def _clone(self) -> Self:
+        return type(self)(clone(self.val))
 
     add = mutates_wait(_add)
     value = reads_wait(_value)
@@ -357,3 +369,188 @@ def test_moves_refuses_while_borrowed(borrow_method: str) -> None:
             x.into_box_add()
 
     assert x.value() == 0  # still valid, function never ran
+
+
+def test_borrow_an_active_borrow() -> None:
+    x = Box()
+
+    with x.borrow() as ref, ref.borrow() as ref_on_ref:
+        assert ~ref == ~~ref_on_ref == Box(0)
+        assert ref is ~ref_on_ref
+        (
+            ~ref
+        ).val += 1  # normally should be avoided (bypassing borrowing + mut inside an immutable ref)
+        assert ~ref == ~~ref_on_ref == Box(1)
+
+
+def test_borrow_an_inactive_borrow() -> None:
+    x = Box()
+
+    with x.borrow() as ref:
+        pass
+    with pytest.raises(RuntimeError, match="not active"):
+        _ = ~ref
+    with pytest.raises(RuntimeError, match="not active"):
+        with ref.borrow():
+            pass
+
+
+def test_borrowed_borrow_goes_inactive() -> None:
+    x = Box()
+
+    with x.borrow() as ref:
+        child = ref.borrow()
+        ref_on_ref = child.__enter__()
+
+    try:
+        _ = ~ref_on_ref
+        with pytest.raises(RuntimeError, match="not active"):
+            _ = ~~ref_on_ref  # value not reachable, parent is dead
+        x.add(1)  # ref_on_ref isn't in x so x is free
+    finally:
+        child.__exit__()
+
+
+# --- clone ---
+
+
+def test_clone_int() -> None:
+
+    class MyObj(Owned[int], Clone):
+        @override
+        def _clone(self) -> Self:
+            return type(self)(clone(self.get()))
+
+    myobj = MyObj(42)
+    basic_obj = 42
+    myobj_clone = myobj.clone()
+    basic_obj_clone = clone(basic_obj)
+    assert myobj_clone == basic_obj_clone == 42
+    assert id(myobj) != id(myobj_clone)
+    assert myobj == myobj_clone
+    assert basic_obj == basic_obj_clone
+
+
+def test_clone_bool() -> None:
+
+    class MyObj(Owned[bool], Clone):
+        @override
+        def _clone(self) -> Self:
+            return type(self)(self.get())
+
+    myobj = MyObj(True)
+    basic_obj = True
+    myobj_clone = myobj.clone()
+    basic_obj_clone = clone(basic_obj)
+    assert myobj_clone == basic_obj_clone == True
+    assert id(myobj) != id(myobj_clone)
+    assert myobj == myobj_clone
+    assert basic_obj == basic_obj_clone
+
+
+def test_clone_none() -> None:
+
+    class MyObj(Owned[None], Clone):
+        @override
+        def _clone(self) -> Self:
+            return type(self)(self.get())
+
+    myobj = MyObj(None)
+    basic_obj = None
+    myobj_clone = myobj.clone()
+    basic_obj_clone = clone(basic_obj)
+    assert myobj_clone == basic_obj_clone == None
+    assert id(myobj) != id(myobj_clone)
+    assert myobj == myobj_clone
+    assert basic_obj == basic_obj_clone
+
+
+def test_clone_float() -> None:
+
+    class MyObj(Owned[float], Clone):
+        @override
+        def _clone(self) -> Self:
+            return type(self)(self.get())
+
+    myobj = MyObj(1.0)
+    basic_obj = 1.0
+    myobj_clone = myobj.clone()
+    basic_obj_clone = clone(basic_obj)
+    assert myobj_clone == basic_obj_clone == 1.0
+    assert id(myobj) != id(myobj_clone)
+    assert myobj == myobj_clone
+    assert basic_obj == basic_obj_clone
+
+
+def test_clone_str() -> None:
+
+    class MyObj(Owned[str], Clone):
+        @override
+        def _clone(self) -> Self:
+            return type(self)(self.get())
+
+    myobj = MyObj("hello")
+    basic_obj = "hello"
+    myobj_clone = myobj.clone()
+    basic_obj_clone = clone(basic_obj)
+    assert myobj_clone == basic_obj_clone == "hello"
+    assert id(myobj) != id(myobj_clone)
+    assert myobj == myobj_clone
+    assert basic_obj == basic_obj_clone
+
+
+def test_clone_bytes() -> None:
+
+    class MyObj(Owned[bytes], Clone):
+        @override
+        def _clone(self) -> Self:
+            return type(self)(self.get())
+
+    myobj = MyObj(b"hello")
+    basic_obj = b"hello"
+    myobj_clone = myobj.clone()
+    basic_obj_clone = clone(basic_obj)
+    assert myobj_clone == basic_obj_clone == b"hello"
+    assert id(myobj) != id(myobj_clone)
+    assert myobj == myobj_clone
+    assert basic_obj == basic_obj_clone
+
+
+def test_flag_fake_clone() -> None:
+
+    class MyObj(Owned[str], Clone):
+        @override
+        def _clone(self) -> Self:
+            return self  # same Owned object
+
+    class MyObj2(Owned[MyObj], Clone):
+        @override
+        def _clone(self) -> Self:
+            # Owned is new but the actual owned value is not
+            return type(self)(self.get())
+
+    myobj = MyObj("hello")
+    with pytest.raises(RuntimeError, match="must produce a different object"):
+        myobj.clone()
+    myobj2 = MyObj2(myobj)
+    with pytest.raises(RuntimeError, match="must produce a different object"):
+        myobj2.clone()
+
+
+def test_clone_custom() -> None:
+    x = Box()
+    cloned = x.clone()
+    assert x == cloned
+    assert x is not cloned
+    x.add(1)
+    assert x != cloned
+
+
+def test_clone_reference() -> None:
+    x = Box()
+    with x.borrow() as ref, ref.clone() as cloned:
+        assert (~ref).val == (~cloned).val == 0
+        (
+            ~ref
+        ).val += 1  # normally should be avoided (bypassing borrowing + mut inside an immutable ref)
+        assert (~ref).val == (~cloned).val == 1
