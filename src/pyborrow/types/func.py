@@ -8,6 +8,7 @@ from types import CellType
 from types import CodeType
 from typing import Any
 
+from pyborrow._display import panic_display
 from pyborrow.borrow import IMMUTABLE
 from pyborrow.borrow import BorrowFunc
 from pyborrow.borrow import borrow_mut_wait
@@ -94,7 +95,7 @@ class FnOnce[**P, O]:
         try:
             fn = self.__slot.pop()
         except IndexError:
-            raise RuntimeError("FnOnce has already been called") from None
+            panic_display("FnOnce has already been called")
 
         with borrow_captures(fn, borrow_mut_wait):
             # Classify before the call, while the cells hold their original values

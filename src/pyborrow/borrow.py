@@ -11,11 +11,15 @@ from threading import get_ident
 from types import TracebackType
 from typing import Any
 from typing import Concatenate
+from typing import Never
+from typing import Protocol
 from typing import Self
 from typing import cast
 from typing import final
 from typing import override
 from weakref import WeakValueDictionary
+
+from pyborrow._display import panic_display
 
 IMMUTABLE = (type(None), bool, int, float, str, bytes)
 
@@ -28,7 +32,7 @@ class Moved[O]:
 
     def take(self) -> O:
         if (owned := self.__owned) is None:
-            raise RuntimeError("owned value was already taken after move")
+            panic_display("owned value was already taken after move")
         self.__owned = None
         return owned
 
@@ -51,9 +55,14 @@ class Clone(ABC):
             actually_cloned = actually_cloned and self.get() is not obj.get()
 
         if not actually_cloned:
-            raise RuntimeError("clone must produce a different object")
+            panic_display("clone must produce a different object")
 
         return obj
+
+
+class Default(Protocol):
+    @classmethod
+    def default(cls) -> Self: ...
 
 
 def clone[T: None | int | bool | float | str | bytes](obj: T, /) -> T:
@@ -103,7 +112,7 @@ class Owned[T]:
 
     def get(self) -> T:
         if not self.__valid:
-            raise RuntimeError("value was moved")
+            panic_display("value was moved")
 
         return self.__get()
 
@@ -248,7 +257,7 @@ class Ref[T](ABC):
 
     def __invert__(self) -> T:
         if not self.is_active():
-            raise RuntimeError("borrow is not active")
+            panic_display("borrow is not active")
         return self._val
 
     def __eq__(self, value: object, /) -> bool:
@@ -282,14 +291,14 @@ class Ref[T](ABC):
     def ensure_is_active(self) -> None:
         if self.is_active():
             return
-        raise RuntimeError("borrow is not active")
+        panic_display("borrow is not active")
 
     def take(self) -> None:
         s = self._state
         me = get_ident()
         with s.cond:
             if self._owner is not None:
-                raise RuntimeError("refs are single use")
+                panic_display("refs are single use")
             self._acquire(s, me)
             try:
                 # for Owned, tie the Ref to the validiy of the Owned
@@ -344,7 +353,7 @@ class ImmutableRef[T](Ref[T], Clone):
     @override
     def _acquire(self, s: _State, me: int) -> None:
         if self._wait and s.writer == me:
-            raise RuntimeError("would deadlock")
+            panic_display("would deadlock")
 
         def available() -> bool:
             return s.writer is None and (
@@ -354,7 +363,7 @@ class ImmutableRef[T](Ref[T], Clone):
         if self._wait:
             s.cond.wait_for(available)
         elif not available():
-            raise RuntimeError("object is already borrowed")
+            panic_display("object is already borrowed")
 
         s.readers[me] = s.readers.get(me, 0) + 1
 
@@ -378,7 +387,7 @@ class MutableRef[T](Ref[T]):
     @override
     def _acquire(self, s: _State, me: int) -> None:
         if self._wait and (s.writer == me or me in s.readers):
-            raise RuntimeError("would deadlock")
+            panic_display("would deadlock")
 
         def available() -> bool:
             return s.writer is None and not s.readers
@@ -391,7 +400,7 @@ class MutableRef[T](Ref[T]):
                 s.waiting_writers -= 1
                 s.cond.notify_all()
         elif not available():
-            raise RuntimeError("object is already borrowed")
+            panic_display("object is already borrowed")
 
         s.writer = me
 
@@ -407,9 +416,9 @@ class MutableRef[T](Ref[T]):
             with s.cond:
                 self.ensure_is_active()
                 if self._owner != get_ident():
-                    raise RuntimeError("only the owning thread can move a ref")
+                    panic_display("only the owning thread can move a ref")
                 if reborrows.writer is not None or reborrows.readers:
-                    raise RuntimeError("cannot move a ref while it is borrowed")
+                    panic_display("cannot move a ref while it is borrowed")
 
                 new = type(self)(self._val, wait=self._wait, check=self._check)
                 new._owner = self._owner
