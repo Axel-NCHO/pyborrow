@@ -10,8 +10,6 @@ from typing import override
 import pytest
 
 from pyborrow.borrow import Clone
-from pyborrow.borrow import Moved
-from pyborrow.borrow import MutableRef
 from pyborrow.borrow import Owned
 from pyborrow.borrow import Ref
 from pyborrow.borrow import borrow
@@ -19,73 +17,9 @@ from pyborrow.borrow import borrow_mut
 from pyborrow.borrow import borrow_mut_wait
 from pyborrow.borrow import borrow_wait
 from pyborrow.borrow import clone
-from pyborrow.borrow import moves
-from pyborrow.borrow import mutates_wait
-from pyborrow.borrow import reads_wait
+from tests.test_types.conftest import Box
 
 TIMEOUT = 2.0
-
-
-class Box(Owned["Box"], Clone):
-    __slots__ = "val"
-
-    def __init__(self, val: int = 0) -> None:
-        super().__init__(self)
-        self.val = val
-
-    def __eq__(self, value: object, /) -> bool:
-        if isinstance(value, Box):
-            return self.val == value.val
-        return NotImplemented
-
-    @classmethod
-    def _add(
-        cls, ref: MutableRef[Self], amount: int = 1, *, times: int = 1
-    ) -> None:
-        (~ref).val += amount * times
-
-    @classmethod
-    def _value(cls, ref: Ref[Self]) -> int:
-        return (~ref).val
-
-    @classmethod
-    def _fail(cls, ref: Ref[Self]) -> None:
-        raise ValueError("boom")
-
-    @classmethod
-    def _call(cls, ref: Ref[Self], fn: Callable[..., Any]) -> Any:
-        return fn()
-
-    @classmethod
-    def _into_box_add(
-        cls, moved: Moved[Self], amount: int = 1, *, times: int = 1
-    ) -> Self:
-        owned = moved.take()
-        owned.add(amount, times=times)
-        return owned
-
-    @classmethod
-    def _ignore(cls, moved: Moved[Self]) -> None:
-        pass
-
-    @classmethod
-    def _take_then_fail(cls, moved: Moved[Self]) -> None:
-        moved.take()
-        raise ValueError("boom")
-
-    @override
-    def _clone(self) -> Self:
-        return type(self)(clone(self.val))
-
-    add = mutates_wait(_add)
-    value = reads_wait(_value)
-    fail_read = reads_wait(_fail)
-    fail_write = mutates_wait(_fail)
-    while_reading = reads_wait(_call)
-    while_writing = mutates_wait(_call)
-    into_box_add = moves(_into_box_add)
-    ignore = moves(_ignore)
-    take_then_fail = moves(_take_then_fail)
 
 
 def start(fn: Callable[[], object]) -> Future[object]:
