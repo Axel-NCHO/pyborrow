@@ -222,7 +222,15 @@ def _state_for(obj: object) -> _State:
 
 
 class Ref[T](ABC):
-    __slots__ = ("_val", "_wait", "_state", "_owner", "_released", "_check")
+    __slots__ = (
+        "_val",
+        "_wait",
+        "_state",
+        "_owner",
+        "_released",
+        "_check",
+        "_pending_enter",
+    )
 
     def __init__(
         self,
@@ -236,6 +244,7 @@ class Ref[T](ABC):
         self._owner: int | None = None
         self._released = False
         self._check = check
+        self._pending_enter = False
 
     def __invert__(self) -> T:
         if not self.is_active():
@@ -252,6 +261,10 @@ class Ref[T](ABC):
         return NotImplemented
 
     def __enter__(self) -> Self:
+        with self._state.cond:
+            if self._pending_enter and self.is_active():
+                self._pending_enter = False
+                return self
         self.take()
         return self
 
@@ -385,6 +398,24 @@ class MutableRef[T](Ref[T]):
     @override
     def _drop(self, s: _State, owner: int) -> None:
         s.writer = None
+
+    def move(self) -> Moved[Self]:
+        # Reborrows of this ref are tracked on the state of the ref itself
+        reborrows = _state_for(self)
+        with reborrows.cond:
+            s = self._state
+            with s.cond:
+                self.ensure_is_active()
+                if self._owner != get_ident():
+                    raise RuntimeError("only the owning thread can move a ref")
+                if reborrows.writer is not None or reborrows.readers:
+                    raise RuntimeError("cannot move a ref while it is borrowed")
+
+                new = type(self)(self._val, wait=self._wait, check=self._check)
+                new._owner = self._owner
+                new._pending_enter = True  # lets `with new:` work
+                self._released = True  # deactivate the old ref
+                return Moved(new)
 
 
 type ImmutableBorrowFunc[T, **P] = Callable[Concatenate[T, P], ImmutableRef[T]]

@@ -411,6 +411,57 @@ def test_borrowed_borrow_goes_inactive() -> None:
         child.__exit__()
 
 
+def test_move_a_mutable_ref() -> None:
+    x = Box()
+    with x.borrow_mut() as ref:
+        assert ref.is_active()
+        moved = ref.move().take()
+        assert not ref.is_active()
+        assert moved.is_active()
+        with moved:
+            assert moved.is_active()
+            pass
+    assert not ref.is_active()
+    assert not moved.is_active()
+
+
+def test_moved_ref_keeps_lock_after_original_scope_exits() -> None:
+    x = Box()
+    with x.borrow_mut() as ref:
+        moved = ref.move().take()
+
+    # ref's block has ended, but moved still holds the borrow
+    assert moved.is_active()
+    with pytest.raises(RuntimeError, match="already borrowed"):
+        with x.borrow_mut():
+            pass
+
+    moved.release()
+
+    # now the object is free again
+    with x.borrow_mut() as again:
+        assert again.is_active()
+
+
+def test_old_mut_ref_is_unusable_after_move() -> None:
+    x = Box()
+    with x.borrow_mut() as ref:
+        with ref.move().take():
+            with pytest.raises(RuntimeError):
+                _ = ~ref
+            with pytest.raises(RuntimeError):
+                ref.move()
+
+
+def test_cannot_move_mut_ref_while_reborrowed() -> None:
+    x = Box()
+    with x.borrow_mut() as ref:
+        with ref.borrow_mut():
+            with pytest.raises(RuntimeError, match="while it is borrowed"):
+                ref.move()
+        assert ref.is_active()  # a failed move changes nothing
+
+
 # --- clone ---
 
 
