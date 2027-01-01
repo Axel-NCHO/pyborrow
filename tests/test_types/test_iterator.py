@@ -5,6 +5,7 @@ import pytest
 from pyborrow.borrow import Owned
 from pyborrow.borrow import Ref
 from pyborrow.types.iter import Iterator
+from pyborrow.types.option import Some
 
 # --- iteration, mapping, filtering ---
 
@@ -15,16 +16,16 @@ def values(iterator: Iterator[Owned[int]]) -> list[int]:
 
 def test_empty_iterator() -> None:
     it: Iterator[Owned[int]] = Iterator([])
-    assert it.next() is None
+    assert it.next().is_none()
 
 
 def test_next() -> None:
     it = Iterator([Owned(1), Owned(2), Owned(3)])
 
-    assert it.next() == 1
-    assert it.next() == 2
-    assert it.next() == 3
-    assert it.next() is None
+    assert it.next() == Some(Owned(1))
+    assert it.next() == Some(Owned(2))
+    assert it.next() == Some(Owned(3))
+    assert it.next().is_none()
 
 
 def test_map() -> None:
@@ -139,7 +140,7 @@ def test_mapper_exception() -> None:
         return Owned(~x * 2)
 
     result = it.map(mapper)
-    assert result.next() == 2
+    assert result.next() == Some(Owned(2))
 
     with pytest.raises(ValueError, match="mapper failed"):
         result.next()

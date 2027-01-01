@@ -15,6 +15,9 @@ from pyborrow.borrow import moves
 from pyborrow.borrow import moves_fn
 from pyborrow.borrow import mutates
 from pyborrow.types.func import FnMut
+from pyborrow.types.option import Empty
+from pyborrow.types.option import Option
+from pyborrow.types.option import Some
 
 
 class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
@@ -30,12 +33,14 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
             yield from (~ref).__source
 
     @classmethod
-    def _next(cls, ref: MutableRef[Self]) -> Item | None:
+    def _next(cls, ref: MutableRef[Self]) -> Option[Item]:
         """
         Advances the iterator and returns the next value.
         Returns None when iteration is finished.
         """
-        return next((~ref).__source, None)
+        if (item := next((~ref).__source, None)) is not None:
+            return Some(item)
+        return Empty()
 
     @classmethod
     def _map[B: Borrowable[Any]](
