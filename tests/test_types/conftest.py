@@ -25,6 +25,8 @@ class Box(Owned["Box"], Clone):
     def __eq__(self, value: object, /) -> bool:
         if isinstance(value, Box):
             return self.val == value.val
+        if isinstance(value, int):
+            return self.val == value
         return NotImplemented
 
     @classmethod

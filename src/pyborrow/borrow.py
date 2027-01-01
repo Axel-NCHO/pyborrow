@@ -468,5 +468,18 @@ def not_borrowed(obj: object) -> Generator[None]:
     s = _state_for(obj)
     with s.cond:
         if s.writer is not None or s.readers or s.waiting_writers:
-            raise RuntimeError("cannot move a borrowed value")
+            panic_display("cannot move a borrowed value")
         yield
+
+
+def make_owned[T: Borrowable[Any]](obj: T) -> T:
+    if isinstance(obj, (Owned, MutableRef)):
+        return cast(T, obj.move().take())
+    elif isinstance(obj, ImmutableRef):
+        return obj.clone()
+    else:
+        _unsupported_type(type(obj))
+
+
+def _unsupported_type(_type: type[Any]) -> Never:
+    panic_display(f"unsupported type: {_type}")
