@@ -10,14 +10,15 @@ from typing import Any
 
 from pyborrow._display import panic_display
 from pyborrow.borrow import IMMUTABLE
-from pyborrow.borrow import BorrowFunc
+from pyborrow.borrow import FnCreatesRef
 from pyborrow.borrow import borrow_mut_wait
 from pyborrow.borrow import borrow_wait
+from pyborrow.borrow import check_exits_before_borrow_ends
 
 
 @contextmanager
 def borrow_captures(
-    fn: Callable[..., Any], borrow: BorrowFunc[CellType, ...]
+    fn: Callable[..., Any], borrow: FnCreatesRef[CellType, ...]
 ) -> Generator[None]:
     cells = {id(c): c for c in fn.__closure__ or ()}
     with ExitStack() as stack:
@@ -39,12 +40,7 @@ def borrow_captures(
 def check_supported(fn: Callable[..., Any]) -> None:
     if not inspect.isfunction(fn):
         raise TypeError("expected a plain function or lambda")
-    if (
-        inspect.isgeneratorfunction(fn)
-        or inspect.iscoroutinefunction(fn)
-        or inspect.isasyncgenfunction(fn)
-    ):
-        raise TypeError("body would run after the borrows are released")
+    check_exits_before_borrow_ends(fn)
 
 
 def rebinds(code: CodeType, names: set[str]) -> bool:
@@ -62,7 +58,7 @@ class FnMut[**P, O]:
     __slots__ = "__fn"
 
     def __init__(self, fn: Callable[P, O]) -> None:
-        check_supported(fn)
+        check_exits_before_borrow_ends(fn)
         self.__fn = fn
 
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:
@@ -74,7 +70,7 @@ class Fn[**P, O]:
     __slots__ = "__fn"
 
     def __init__(self, fn: Callable[P, O]) -> None:
-        check_supported(fn)
+        check_exits_before_borrow_ends(fn)
         if rebinds(fn.__code__, set(fn.__code__.co_freevars)):
             raise TypeError("Fn cannot rebind captures; use FnMut")
         self.__fn = fn
@@ -88,7 +84,7 @@ class FnOnce[**P, O]:
     __slots__ = "__slot"
 
     def __init__(self, fn: Callable[P, O]) -> None:
-        check_supported(fn)
+        check_exits_before_borrow_ends(fn)
         self.__slot = [fn]
 
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:

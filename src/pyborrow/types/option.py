@@ -15,8 +15,8 @@ from pyborrow.borrow import borrow_mut_wait
 from pyborrow.borrow import borrow_wait
 from pyborrow.borrow import make_owned
 from pyborrow.borrow import moves
-from pyborrow.borrow import mutates_wait
-from pyborrow.borrow import reads_wait
+from pyborrow.borrow import mutates
+from pyborrow.borrow import reads
 from pyborrow.types.func import FnOnce
 
 
@@ -218,12 +218,12 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
             case _:
                 return make_owned(FnOnce(default)())
 
-    is_some = reads_wait(_is_some)
+    is_some = reads(_is_some)
     is_some_and = moves(_is_some_and)
-    is_none = reads_wait(_is_none)
+    is_none = reads(_is_none)
     is_none_or = moves(_is_none_or)
-    as_ref = reads_wait(_as_ref)
-    as_mut = mutates_wait(_as_mut)
+    as_ref = reads(_as_ref)
+    as_mut = mutates(_as_mut)
     expect = moves(_expect)
     unwrap = moves(_unwrap)
     unwrap_or = moves(_unwrap_or)

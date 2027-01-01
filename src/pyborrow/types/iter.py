@@ -13,7 +13,7 @@ from pyborrow.borrow import MutableRef
 from pyborrow.borrow import Owned
 from pyborrow.borrow import moves
 from pyborrow.borrow import moves_fn
-from pyborrow.borrow import mutates_wait
+from pyborrow.borrow import mutates
 from pyborrow.types.func import FnMut
 
 
@@ -69,7 +69,7 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
     def from_iter(cls, into_iter: Moved[IntoIterator[Item]], /) -> Self:
         return cls(into_iter.take().into_iter())
 
-    next = mutates_wait(_next)
+    next = mutates(_next)
     map = moves(_map)
     collect = moves(_collect)
     into_iter = moves(_into_iter)

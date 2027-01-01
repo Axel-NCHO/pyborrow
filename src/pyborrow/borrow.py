@@ -1,3 +1,4 @@
+import inspect
 from abc import ABC
 from abc import abstractmethod
 from collections.abc import Callable
@@ -134,12 +135,39 @@ class Owned[T]:
 
 type Borrowable[T] = Owned[T] | Ref[T]
 
+type FnCreatesImmutableRef[T, **P] = Callable[
+    Concatenate[T, P], ImmutableRef[T]
+]
+type FnCreatesMutableRef[T, **P] = Callable[Concatenate[T, P], MutableRef[T]]
+type FnCreatesRef[T, **P] = (
+    FnCreatesImmutableRef[T, P] | FnCreatesMutableRef[T, P]
+)
 
-def reads_wait[T, **P, R](
-    fn: Callable[Concatenate[Any, ImmutableRef[T], P], R],
-) -> Callable[Concatenate[Owned[T], P], R]:
+type BoundFnReads[T, **P, R] = Callable[  # Any refers to "cls"/"self"
+    Concatenate[Any, ImmutableRef[T], P], R
+]
+type BoundFnMutates[T, **P, R] = Callable[Concatenate[Any, MutableRef[T], P], R]
+type FnReads[T, **P, R] = Callable[Concatenate[ImmutableRef[T], P], R]
+type FnMutates[T, **P, R] = Callable[Concatenate[MutableRef[T], P], R]
+type FnHidesBorrow[T, **P, R] = Callable[Concatenate[Owned[T], P], R]
+type BoundFnMoves[O, **P, R] = Callable[Concatenate[Any, Moved[O], P], R]
+type FnMoves[O: Owned[Any], **P, R] = Callable[Concatenate[Moved[O], P], R]
+type FnHidesMove[O: Owned[Any], **P, R] = Callable[Concatenate[O, P], R]
+
+
+def reads[T, **P, R](
+    fn: BoundFnReads[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a bound method fn with a function that borrows the associated object
+    before executing fn with the newly created immutable reference.
+    The wrapper waits if the object cannot be borrowed immediately, and
+    the reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
     name = cast(Any, fn).__name__
 
+    @wraps(fn)
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_wait() as ref:
             return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
@@ -147,9 +175,36 @@ def reads_wait[T, **P, R](
     return method
 
 
-def reads_wait_fn[T, **P, R](
-    fn: Callable[Concatenate[ImmutableRef[T], P], R],
-) -> Callable[Concatenate[Owned[T], P], R]:
+def reads_nowait[T, **P, R](
+    fn: BoundFnReads[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a bound method fn with a function that borrows the associated object
+    before executing fn with the newly created immutable reference.
+    The wrapper does not wait if the object cannot be borrowed immediately, which raises ("panic").
+    The reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
+    name = cast(Any, fn).__name__
+
+    @wraps(fn)
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow() as ref:
+            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
+
+    return method
+
+
+def reads_fn[T, **P, R](
+    fn: FnReads[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a free function fn with a function that borrows the associated object
+    before executing fn with the newly created immutable reference.
+    The wrapper waits if the object cannot be borrowed immediately, and
+    the reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
 
     @wraps(fn)
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
@@ -159,11 +214,38 @@ def reads_wait_fn[T, **P, R](
     return method
 
 
-def mutates_wait[T, **P, R](
-    fn: Callable[Concatenate[Any, MutableRef[T], P], R],
-) -> Callable[Concatenate[Owned[T], P], R]:
+def reads_fn_nowait[T, **P, R](
+    fn: FnReads[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a free function fn with a function that borrows the associated object
+    before executing fn with the newly created immutable reference.
+    The wrapper does not wait if the object cannot be borrowed immediately, which raises ("panic").
+    The reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
+
+    @wraps(fn)
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method
+
+
+def mutates[T, **P, R](
+    fn: BoundFnMutates[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a bound method fn with a function that borrows the associated object
+    before executing fn with the newly created mutable reference.
+    The wrapper waits if the object cannot be borrowed immediately, and
+    the reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
     name = cast(Any, fn).__name__
 
+    @wraps(fn)
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_mut_wait() as ref:
             return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
@@ -171,21 +253,73 @@ def mutates_wait[T, **P, R](
     return method
 
 
-def mutates_wait_fn[T, **P, R](
-    fn: Callable[Concatenate[MutableRef[T], P], R],
-) -> Callable[Concatenate[Owned[T], P], R]:
+def mutates_nowait[T, **P, R](
+    fn: BoundFnMutates[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a bound method fn with a function that borrows the associated object
+    before executing fn with the newly created mutable reference.
+    The wrapper does not wait if the object cannot be borrowed immediately, which raises ("panic").
+    The reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
+    name = cast(Any, fn).__name__
+
+    @wraps(fn)
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_mut() as ref:
+            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
+
+    return method
+
+
+def mutates_fn[T, **P, R](
+    fn: FnMutates[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a free function fn with a function that borrows the associated object
+    before executing fn with the newly created mutable reference.
+    The wrapper waits if the object cannot be borrowed immediately, and
+    the reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
 
     @wraps(fn)
     def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
         with self.borrow_mut_wait() as ref:
+            return fn(ref, *args, **kwargs)
+
+    return method
+
+
+def mutates_fn_nowait[T, **P, R](
+    fn: FnMutates[T, P, R],
+) -> FnHidesBorrow[T, P, R]:
+    """
+    Wraps a free function fn with a function that borrows the associated object
+    before executing fn with the newly created mutable reference.
+    The wrapper does not wait if the object cannot be borrowed immediately, which raises ("panic").
+    The reference is dropped when fn exits.
+    """
+    check_exits_before_borrow_ends(fn)
+
+    @wraps(fn)
+    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self.borrow_mut() as ref:
             return fn(ref, *args, **kwargs)
 
     return method
 
 
 def moves[O: Owned[Any], **P, R](
-    fn: Callable[Concatenate[Any, Moved[O], P], R],
-) -> Callable[Concatenate[O, P], R]:
+    fn: BoundFnMoves[O, P, R],
+) -> FnHidesMove[O, P, R]:
+    """
+    Wraps a bound method with a function that moves the associated object before
+    executing fn with the moved object.
+    The wrapper does not wait if the object cannot be moved immediately, which raises ("panics").
+    """
+    check_exits_before_borrow_ends(fn)
     name = cast(Any, fn).__name__
 
     def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
@@ -195,14 +329,29 @@ def moves[O: Owned[Any], **P, R](
 
 
 def moves_fn[O: Owned[Any], **P, R](
-    fn: Callable[Concatenate[Moved[O], P], R],
-) -> Callable[Concatenate[O, P], R]:
+    fn: FnMoves[O, P, R],
+) -> FnHidesMove[O, P, R]:
+    """
+    Wraps a free function with a function that moves the associated object before
+    executing fn with the moved object.
+    The wrapper does not wait if the object cannot be moved immediately, which raises ("panics").
+    """
+    check_exits_before_borrow_ends(fn)
 
     @wraps(fn)
     def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
         return fn(self.move(), *args, **kwargs)
 
     return method
+
+
+def check_exits_before_borrow_ends(fn: Callable[..., Any]) -> None:
+    if (
+        inspect.isgeneratorfunction(fn)
+        or inspect.iscoroutinefunction(fn)
+        or inspect.isasyncgenfunction(fn)
+    ):
+        raise TypeError("body would run after the borrows are released")
 
 
 # --- refs ---
@@ -432,11 +581,6 @@ class MutableRef[T](Ref[T]):
                 new._pending_enter = self._owner is not None
                 self._released = True  # deactivate the old ref
                 return Moved(new)
-
-
-type ImmutableBorrowFunc[T, **P] = Callable[Concatenate[T, P], ImmutableRef[T]]
-type MutableBorrowFunc[T, **P] = Callable[Concatenate[T, P], MutableRef[T]]
-type BorrowFunc[T, **P] = ImmutableBorrowFunc[T, P] | MutableBorrowFunc[T, P]
 
 
 def borrow_mut[T](

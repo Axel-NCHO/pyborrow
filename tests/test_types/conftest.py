@@ -11,8 +11,8 @@ from pyborrow.borrow import Owned
 from pyborrow.borrow import Ref
 from pyborrow.borrow import clone
 from pyborrow.borrow import moves
-from pyborrow.borrow import mutates_wait
-from pyborrow.borrow import reads_wait
+from pyborrow.borrow import mutates
+from pyborrow.borrow import reads
 
 
 class Box(Owned["Box"], Clone):
@@ -68,12 +68,12 @@ class Box(Owned["Box"], Clone):
     def _clone(self) -> Self:
         return type(self)(clone(self.val))
 
-    add = mutates_wait(_add)
-    value = reads_wait(_value)
-    fail_read = reads_wait(_fail)
-    fail_write = mutates_wait(_fail)
-    while_reading = reads_wait(_call)
-    while_writing = mutates_wait(_call)
+    add = mutates(_add)
+    value = reads(_value)
+    fail_read = reads(_fail)
+    fail_write = mutates(_fail)
+    while_reading = reads(_call)
+    while_writing = mutates(_call)
     into_box_add = moves(_into_box_add)
     ignore = moves(_ignore)
     take_then_fail = moves(_take_then_fail)
