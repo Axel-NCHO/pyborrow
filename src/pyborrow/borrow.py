@@ -13,7 +13,6 @@ from types import TracebackType
 from typing import Any
 from typing import Concatenate
 from typing import Never
-from typing import Protocol
 from typing import Self
 from typing import cast
 from typing import final
@@ -59,11 +58,6 @@ class Clone(ABC):
             panic_display("clone must produce a different object")
 
         return obj
-
-
-class Default(Protocol):
-    @classmethod
-    def default(cls) -> Self: ...
 
 
 def clone[T: None | int | bool | float | str | bytes](obj: T, /) -> T:

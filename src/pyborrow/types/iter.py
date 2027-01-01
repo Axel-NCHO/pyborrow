@@ -31,12 +31,19 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
 
     @classmethod
     def _next(cls, ref: MutableRef[Self]) -> Item | None:
+        """
+        Advances the iterator and returns the next value.
+        Returns None when iteration is finished.
+        """
         return next((~ref).__source, None)
 
     @classmethod
     def _map[B: Borrowable[Any]](
         cls, moved: Moved[Self], fn: Callable[[Item], B]
     ) -> Iterator[B]:
+        """
+        Takes a closure and creates an iterator which calls that closure on each element.
+        """
         return Iterator(map(FnMut(fn), moved.take()))
 
     @classmethod
@@ -45,6 +52,9 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
         moved: Moved[Iterator[B]],
         fn: Callable[[ImmutableRef[Any]], bool],
     ) -> Iterator[B]:
+        """
+        Creates an iterator which uses a closure to determine if an element should be yielded.
+        """
         pred = FnMut(fn)
 
         def keep(item: B) -> bool:
@@ -63,6 +73,10 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
         moved: Moved[Self],
         from_iter: Callable[[Moved[IntoIterator[Item]]], C],
     ) -> C:
+        """
+        Transforms an iterator into a collection.
+        collect() takes ownership of an iterator and produces whichever collection type you request.
+        """
         return from_iter(moved)
 
     @classmethod
@@ -90,16 +104,39 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
         self: Iterator[B],
         fn: Callable[[ImmutableRef[Any]], bool],
     ) -> Iterator[B]:
+        """
+        Creates an iterator which uses a closure to determine if an element should be yielded.
+        """
         return moves_fn(self._filter)(self, fn)
 
 
 class IntoIterator[Item: Borrowable[Any]](Protocol):
-    @classmethod
-    def _into_iter(cls, moved: Moved[Self], /) -> Iterator[Item]: ...
+    """
+    Conversion into an Iterator.
+    """
 
-    def into_iter(self) -> Iterator[Item]: ...
+    @classmethod
+    def _into_iter(cls, moved: Moved[Self], /) -> Iterator[Item]:
+        """
+        Creates an iterator from a value.
+        """
+        ...
+
+    def into_iter(self) -> Iterator[Item]:
+        """
+        Creates an iterator from a value.
+        """
+        ...
 
 
 class FromIterator[Item: Borrowable[Any]](Protocol):
+    """
+    Conversion from an Iterator.
+    """
+
     @classmethod
-    def from_iter(cls, into_iter: Moved[IntoIterator[Item]], /) -> Self: ...
+    def from_iter(cls, into_iter: Moved[IntoIterator[Item]], /) -> Self:
+        """
+        Creates a value from an iterator.
+        """
+        ...
