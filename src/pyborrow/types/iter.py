@@ -15,9 +15,9 @@ from pyborrow.borrow import moves
 from pyborrow.borrow import moves_fn
 from pyborrow.borrow import mutates
 from pyborrow.types.func import FnMut
-from pyborrow.types.option import Empty
-from pyborrow.types.option import Option
-from pyborrow.types.option import Some
+from pyborrow.types.result import Empty
+from pyborrow.types.result import Option
+from pyborrow.types.result import Some
 
 
 class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):

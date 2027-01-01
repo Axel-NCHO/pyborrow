@@ -29,6 +29,9 @@ class Box(Owned["Box"], Clone):
             return self.val == value
         return NotImplemented
 
+    def __hash__(self) -> int:
+        return hash(self.val)
+
     @classmethod
     def _add(
         cls, ref: MutableRef[Self], amount: int = 1, *, times: int = 1
