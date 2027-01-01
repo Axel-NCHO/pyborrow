@@ -38,12 +38,26 @@ def borrow_captures(
 
 
 def check_supported(fn: Callable[..., Any]) -> None:
+    """
+    Check that it's a plain function or lambda that also satisfies
+    borrowing requirements.
+    """
     if not inspect.isfunction(fn):
         raise TypeError("expected a plain function or lambda")
     check_exits_before_borrow_ends(fn)
 
 
 def rebinds(code: CodeType, names: set[str]) -> bool:
+    """
+    Check for closure-cell rebinded variables, including inside nested functions.
+    """
+    # rebinding is checked by inspecting the byte code for these
+    # instructions:
+    #
+    # - STORE_DEREF: Assigns a value to a variable stored in a closure cell
+    #       https://docs.python.org/3/library/dis.html#opcode-STORE_DEREF
+    # - DELETE_DEREF: Deletes a variable stored in a closure cell
+    #       https://docs.python.org/3/library/dis.html#opcode-DELETE_DEREF
     return any(
         i.opname in ("STORE_DEREF", "DELETE_DEREF") and i.argval in names
         for i in dis.get_instructions(code)
@@ -55,10 +69,14 @@ def rebinds(code: CodeType, names: set[str]) -> bool:
 
 
 class FnMut[**P, O]:
+    """
+    A closure that can be called repeatedly and may mutate state.
+    """
+
     __slots__ = "__fn"
 
     def __init__(self, fn: Callable[P, O]) -> None:
-        check_exits_before_borrow_ends(fn)
+        check_supported(fn)
         self.__fn = fn
 
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:
@@ -67,10 +85,14 @@ class FnMut[**P, O]:
 
 
 class Fn[**P, O]:
+    """
+    A closure that can be called repeatedly and does mot mutate state.
+    """
+
     __slots__ = "__fn"
 
     def __init__(self, fn: Callable[P, O]) -> None:
-        check_exits_before_borrow_ends(fn)
+        check_supported(fn)
         if rebinds(fn.__code__, set(fn.__code__.co_freevars)):
             raise TypeError("Fn cannot rebind captures; use FnMut")
         self.__fn = fn
@@ -81,10 +103,16 @@ class Fn[**P, O]:
 
 
 class FnOnce[**P, O]:
+    """
+    A closure that can be called only once and may mutate state.
+    FnOnce consumes captured variables, deleting them afterward.
+    Calling FnOnce more than once raises.
+    """
+
     __slots__ = "__slot"
 
     def __init__(self, fn: Callable[P, O]) -> None:
-        check_exits_before_borrow_ends(fn)
+        check_supported(fn)
         self.__slot = [fn]
 
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:
