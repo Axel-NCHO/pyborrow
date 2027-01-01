@@ -3,9 +3,9 @@ from typing import Any
 import pytest
 
 from pyborrow.borrow import MutableRef
-from pyborrow.types.option import Empty
-from pyborrow.types.option import Option
-from pyborrow.types.option import Some
+from pyborrow.types.result import Empty
+from pyborrow.types.result import Option
+from pyborrow.types.result import Some
 from tests.test_types.conftest import Box
 
 # --- Construction and types ---
