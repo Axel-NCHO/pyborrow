@@ -457,15 +457,20 @@ def test_transpose_err() -> None:
 
 
 def test_flatten_ok_ok() -> None:
-    result = Ok(Ok(Box(42))).flatten()
+    nested: Result[Result[Box, Error], Error] = Ok(Ok(Box(42)))
+    result = nested.flatten()
     assert result == Ok(Box(42))
+    with pytest.raises(RuntimeError, match="was moved"):
+        nested.get()
 
 
 def test_flatten_ok_err() -> None:
-    result = Ok(Err(Error(Box()))).flatten()
+    nested: Result[Result[Box, Error], Error] = Ok(Err(Error(Box())))
+    result = nested.flatten()
     assert result == Err(Error(Box()))
 
 
 def test_flatten_err() -> None:
-    result = Err(Error(Box())).flatten()
+    nested: Result[Result[Box, Error], Error] = Err(Error(Box()))
+    result = nested.flatten()
     assert result == Err(Error(Box()))

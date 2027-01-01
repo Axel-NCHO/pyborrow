@@ -11,7 +11,7 @@ from typing import Any
 
 from pyborrow._display import panic_display
 from pyborrow.borrow import IMMUTABLE
-from pyborrow.borrow import FnCreatesRef
+from pyborrow.borrow import Ref
 from pyborrow.borrow import borrow_mut_wait
 from pyborrow.borrow import borrow_wait
 from pyborrow.borrow import check_exits_before_borrow_ends
@@ -41,7 +41,7 @@ def move_captures[**P, O](fn: Callable[P, O]) -> Callable[P, O]:
 
 @contextmanager
 def borrow_captures(
-    fn: Callable[..., Any], borrow: FnCreatesRef[CellType, ...]
+    fn: Callable[..., Any], borrow: Callable[[object], Ref[Any]]
 ) -> Generator[None]:
     cells = {id(c): c for c in fn.__closure__ or ()}
     with ExitStack() as stack:
