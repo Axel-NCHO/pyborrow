@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from contextlib import contextmanager
 from types import CellType
 from types import CodeType
+from types import FunctionType
 from typing import Any
 
 from pyborrow._display import panic_display
@@ -14,6 +15,28 @@ from pyborrow.borrow import FnCreatesRef
 from pyborrow.borrow import borrow_mut_wait
 from pyborrow.borrow import borrow_wait
 from pyborrow.borrow import check_exits_before_borrow_ends
+
+
+def move_captures[**P, O](fn: Callable[P, O]) -> Callable[P, O]:
+    """
+    Give fn its own cells and unbind the non-IMMUTABLE originals.
+    """
+    # Exclusive borrow first, so nothing is moved out from under another borrow
+    with borrow_captures(fn, borrow_mut_wait):
+        outer = fn.__closure__ or ()
+        moved = FunctionType(
+            fn.__code__,
+            fn.__globals__,
+            fn.__name__,
+            fn.__defaults__,
+            tuple(CellType(cell.cell_contents) for cell in outer),
+        )
+        moved.__kwdefaults__ = fn.__kwdefaults__
+
+        for cell in outer:
+            if type(cell.cell_contents) not in IMMUTABLE:
+                del cell.cell_contents
+    return moved
 
 
 @contextmanager
@@ -75,9 +98,9 @@ class FnMut[**P, O]:
 
     __slots__ = "__fn"
 
-    def __init__(self, fn: Callable[P, O]) -> None:
+    def __init__(self, fn: Callable[P, O], *, move: bool = False) -> None:
         check_supported(fn)
-        self.__fn = fn
+        self.__fn = move_captures(fn) if move else fn
 
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:
         with borrow_captures(self.__fn, borrow_mut_wait):
@@ -91,11 +114,12 @@ class Fn[**P, O]:
 
     __slots__ = "__fn"
 
-    def __init__(self, fn: Callable[P, O]) -> None:
+    def __init__(self, fn: Callable[P, O], *, move: bool = False) -> None:
         check_supported(fn)
+        # Reject before moving, so a failed constructor leaves captures intact
         if rebinds(fn.__code__, set(fn.__code__.co_freevars)):
             raise TypeError("Fn cannot rebind captures; use FnMut")
-        self.__fn = fn
+        self.__fn = move_captures(fn) if move else fn
 
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:
         with borrow_captures(self.__fn, borrow_wait):
@@ -105,15 +129,14 @@ class Fn[**P, O]:
 class FnOnce[**P, O]:
     """
     A closure that can be called only once and may mutate state.
-    FnOnce consumes captured variables, deleting them afterward.
-    Calling FnOnce more than once raises.
+    With move=True it takes its captures when created.
     """
 
     __slots__ = "__slot"
 
-    def __init__(self, fn: Callable[P, O]) -> None:
+    def __init__(self, fn: Callable[P, O], *, move: bool = False) -> None:
         check_supported(fn)
-        self.__slot = [fn]
+        self.__slot = [move_captures(fn) if move else fn]
 
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:
         try:
@@ -122,14 +145,4 @@ class FnOnce[**P, O]:
             panic_display("FnOnce has already been called")
 
         with borrow_captures(fn, borrow_mut_wait):
-            # Classify before the call, while the cells hold their original values
-            moved: list[CellType] = [
-                cell
-                for cell in fn.__closure__ or ()
-                if type(cell.cell_contents) not in IMMUTABLE
-            ]
-            try:
-                return fn(*args, **kwds)
-            finally:
-                for cell in moved:
-                    del cell.cell_contents
+            return fn(*args, **kwds)
