@@ -410,9 +410,9 @@ class Ref[T](ABC):
         return self._val
 
     def __eq__(self, value: object, /) -> bool:
-        self.ensure_is_active()
+        self._ensure_is_active()
         if isinstance(value, Ref):
-            value.ensure_is_active()
+            value._ensure_is_active()
             return bool(self._val == value._val)
         if isinstance(value, type(self._val)):
             return self._val == value
@@ -437,31 +437,36 @@ class Ref[T](ABC):
     def is_active(self) -> bool:
         return self._owner is not None and not self._released
 
-    def ensure_is_active(self) -> None:
+    def _ensure_is_active(self) -> None:
         if self.is_active():
             return
         panic_display("borrow is not active")
+
+    def _ensure_never_taken(self) -> None:
+        if self._owner is not None or self._released:
+            panic_display("refs are single use")
+
+    def _ensure_value_exists(self) -> None:
+        if self._check is not None:
+            self._check()
 
     def take(self) -> None:
         s = self._state
         me = get_ident()
         with s.cond:
-            if self._owner is not None or self._released:
-                panic_display("refs are single use")
+            self._ensure_never_taken()
             self._acquire(s, me)
             try:
-                # _acquire may have waited and let go of the lock,
-                # so the ref could have been taken or moved meanwhile
-                if self._owner is not None or self._released:
-                    panic_display("refs are single use")
+                # _acquire may have waited, releasing the lock in the meantime.
+                # The ref may therefore have been taken or moved by another thread.
+                self._ensure_never_taken()
                 # for Owned, tie the Ref to the validiy of the Owned
-                if self._check is not None:
-                    self._check()
+                self._ensure_value_exists()
+                self._owner = me
             except RuntimeError:
                 self._drop(s, me)
                 s.cond.notify_all()
                 raise
-            self._owner = me
 
     def release(self) -> None:
         s = self._state
@@ -476,20 +481,20 @@ class Ref[T](ABC):
             s.cond.notify_all()
 
     def borrow(self) -> ImmutableRef[Self]:
-        self.ensure_is_active()
-        return borrow(self, check=self.ensure_is_active)
+        self._ensure_is_active()
+        return borrow(self, check=self._ensure_is_active)
 
     def borrow_mut(self) -> MutableRef[Self]:
-        self.ensure_is_active()
-        return borrow_mut(self, check=self.ensure_is_active)
+        self._ensure_is_active()
+        return borrow_mut(self, check=self._ensure_is_active)
 
     def borrow_wait(self) -> ImmutableRef[Self]:
-        self.ensure_is_active()
-        return borrow_wait(self, check=self.ensure_is_active)
+        self._ensure_is_active()
+        return borrow_wait(self, check=self._ensure_is_active)
 
     def borrow_mut_wait(self) -> MutableRef[Self]:
-        self.ensure_is_active()
-        return borrow_mut_wait(self, check=self.ensure_is_active)
+        self._ensure_is_active()
+        return borrow_mut_wait(self, check=self._ensure_is_active)
 
     @abstractmethod
     def _acquire(self, s: _State, me: int) -> None:
@@ -505,6 +510,7 @@ class ImmutableRef[T](Ref[T], Clone):
 
     @override
     def _acquire(self, s: _State, me: int) -> None:
+        # check not already holding a write lock
         if self._wait and s.writer == me:
             panic_display("would deadlock")
 
@@ -528,9 +534,17 @@ class ImmutableRef[T](Ref[T], Clone):
 
     @override
     def _clone(self) -> Self:
+        """
+        Creates a sibling, a new ref on the same underlying data.
+        Waits if not available.
+        """
         return cast(Self, borrow_wait(self._val, check=self._check))
 
     def clone_no_wait(self) -> ImmutableRef[T]:
+        """
+        Creates a sibling, a new ref on the same underlying data.
+        Does not waits if not available, raises instead.
+        """
         return cast(Self, borrow(self._val, check=self._check))
 
 
@@ -539,6 +553,7 @@ class MutableRef[T](Ref[T]):
 
     @override
     def _acquire(self, s: _State, me: int) -> None:
+        # check not already holding lock
         if self._wait and (s.writer == me or me in s.readers):
             panic_display("would deadlock")
 
@@ -617,6 +632,11 @@ def not_borrowed(obj: object) -> Generator[None]:
 
 
 def make_owned[T: Borrowable[Any]](obj: T) -> T:
+    """
+    Makes sure an Owned or Ref is owned.
+    Owned and MutableRef are simply moved which invalidates the previous object.
+    ImmutableRef id cloned, creating a new ref on the same underlying data.
+    """
     if isinstance(obj, (Owned, MutableRef)):
         return cast(T, obj.move().take())
     elif isinstance(obj, ImmutableRef):
