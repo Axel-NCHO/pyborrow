@@ -458,6 +458,14 @@ class Owned[T](Tracked):
         finally:
             self.move()
 
+    def forget(self) -> None:
+        """
+        self is moved but the new value is not returned
+        which makes it inaccessible.
+        """
+        with self.destroy():
+            pass
+
     def get(self) -> T:
         if not self.__valid:
             panic_display("value was moved")
