@@ -28,18 +28,21 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
 
     @classmethod
     def _items(cls, moved: Moved[Self]) -> Generator[Item]:
-        with moved.take().borrow_mut_wait() as ref:
-            yield from (~ref).__source
+        iterator = moved.take()
+        while (item := iterator.next()).is_some():
+            yield item.unwrap_unchecked()
 
     @mutates
     def next(self) -> Option[Item]:
         """
         Advances the iterator and returns the next value.
-        Returns None when iteration is finished.
+        Returns Empty when iteration is finished.
         """
-        if (item := next(self.__source, None)) is not None:
-            return Some(item)
-        return Empty()
+        try:
+            item = next(self.__source)
+        except StopIteration:
+            return Empty()
+        return Some(item)
 
     @classmethod
     def _map[B: Borrowable[Any]](
