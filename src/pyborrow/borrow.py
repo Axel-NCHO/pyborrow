@@ -140,6 +140,24 @@ class Tracked:
             if replaced and all(old is not v for v in others.values()):
                 cast(Tracked, old)._borrow_parent = None
 
+    def __delattr__(self, name: str, /) -> None:
+        if name in _META or name in self._internal:
+            object.__delattr__(self, name)
+            return
+
+        with _locked(self):
+            _ensure_writable(self)
+            others = self._fields()
+            old = others.pop(name, None)
+            orphaned = _is_child(old) and all(
+                old is not v for v in others.values()
+            )
+            if orphaned:
+                _ensure_replaceable(old)
+            object.__delattr__(self, name)
+            if orphaned:
+                old._borrow_parent = None
+
     def _fields(self) -> dict[str, Any]:
         """
         All attributes, whether stored in __dict__ or in __slots__.

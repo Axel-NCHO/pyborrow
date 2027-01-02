@@ -334,7 +334,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 detach(result, val)
-                return FnOnce(op)(val).move().take()
+                return make_owned(FnOnce(op)(val))
             case Err(error):
                 detach(result, error)
                 return Err(error)
@@ -504,7 +504,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         cls, ref: MutableRef[Result[T, E]]
     ) -> Result[MutableRef[T], MutableRef[E]]:
         """
-        Converts from &mut &mut Result[T] to Result[&mut T].
+        Converts from &mut Result[T] to Result[&mut T].
         """
         option = ~ref
         ref.release()
@@ -582,7 +582,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
     @reads
     def is_none(self) -> bool:
         """
-        Returns True if the option is a None value.
+        Returns True if the option is an Empty value.
         """
         return isinstance(self, Empty)
 
@@ -591,7 +591,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         cls, moved: Moved[Option[T]], pred: Callable[[T], bool]
     ) -> bool:
         """
-        Returns True if the option is a None or the value inside of it matches a predicate.
+        Returns True if the option is an Empy or the value inside of it matches a predicate.
         """
         option = moved.take()
         if isinstance(option, Empty):
@@ -632,7 +632,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
     def _expect(cls, moved: Moved[Option[T]], msg: str) -> T:
         """
         Returns the contained Some value, consuming the Option.
-        Raises if the value is a None with a custom message provided by msg.
+        Raises if the value is an Empty with a custom message provided by msg.
         """
         option: Option[T] = moved.take()
         match option:

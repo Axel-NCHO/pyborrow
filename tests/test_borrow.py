@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from concurrent.futures import Future
+from contextlib import AbstractContextManager
 from threading import Thread
 from time import monotonic
 from time import sleep
@@ -12,6 +13,7 @@ import pytest
 from pyborrow.borrow import Clone
 from pyborrow.borrow import Owned
 from pyborrow.borrow import Ref
+from pyborrow.borrow import Tracked
 from pyborrow.borrow import borrow
 from pyborrow.borrow import borrow_mut
 from pyborrow.borrow import borrow_mut_wait
@@ -408,6 +410,62 @@ def test_decorators_pass_owner_not_inner_value() -> None:
     assert data.get() == [1, 2, 3, 4]
     assert len(received) == 4
     assert all(item is data for item in received)
+
+
+class Node(Tracked):
+    pass
+
+
+def test_del_detaches_child() -> None:
+    first, second, child = Node(), Node(), Node()
+    first.child = child
+
+    del first.child  # type: ignore[attr-defined]
+
+    assert not hasattr(first, "child")
+    second.child = child  # fails if first still owns it
+
+
+def test_del_keeps_child_held_by_another_field() -> None:
+    parent, other, child = Node(), Node(), Node()
+    parent.left = child
+    parent.right = child
+
+    del parent.left  # type: ignore[attr-defined]
+    with pytest.raises(
+        RuntimeError, match="already owned, or would create a cycle"
+    ):
+        other.child = child  # still owned through right
+
+    del parent.right  # type: ignore[attr-defined]
+    other.child = child
+
+
+@pytest.mark.parametrize("borrow_fn", [borrow, borrow_mut])
+def test_del_borrowed_child_panics(
+    borrow_fn: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    parent, child = Node(), Node()
+    parent.child = child
+
+    with borrow_fn(child):
+        with pytest.raises(
+            RuntimeError, match="cannot replace a borrowed value"
+        ):
+            del parent.child  # type: ignore[attr-defined]
+
+    assert getattr(parent, "child") is child
+    del parent.child  # allowed once released   # type: ignore[attr-defined]
+
+
+def test_del_through_mutable_borrow_of_parent() -> None:
+    parent, child = Node(), Node()
+    parent.child = child
+
+    with borrow_mut(parent) as ref:
+        del (~ref).child  # type: ignore[attr-defined]
+
+    assert not hasattr(parent, "child")
 
 
 # --- clone ---
