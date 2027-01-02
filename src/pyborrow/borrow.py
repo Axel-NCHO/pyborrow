@@ -51,6 +51,14 @@ _anchors: weakref.WeakValueDictionary[int, Owned[Any]] = (
 _anchors_lock = Lock()
 
 
+_in_clone: ContextVar[list[Tracked] | None] = ContextVar(
+    "_in_clone", default=None
+)
+_fake_clone_detected: ContextVar[bool] = ContextVar(
+    "_fake_clone_detected", default=False
+)
+
+
 def _anchor(obj: object) -> Tracked:
     """The object that holds the borrow state for obj."""
     if isinstance(obj, Tracked):
@@ -184,6 +192,16 @@ def _ancestors_allow(obj: Tracked, me: int) -> bool:
     return True
 
 
+def _ancestors_have_readers(obj: Tracked, me: int) -> bool:
+    """True if any ancestor has an active reader (other than reborrowing mut)."""
+    while (parent := _parent_of(obj)) is not None:
+        readers = parent._borrow_state.readers
+        if readers and (len(readers) > 1 or me not in readers):
+            return True
+        obj = parent
+    return False
+
+
 @contextmanager
 def _locked(*objs: Tracked) -> Generator[list[Condition]]:
     """Locks the roots of the trees containing the given objects."""
@@ -232,15 +250,47 @@ def _ensure_unborrowed(root: Tracked) -> None:
             panic_display("cannot move a borrowed value")
 
 
+class _FakeCloneError(Exception):
+    """
+    Internal signal used when _clone() tries to re-attach an existing object.
+    """
+
+
 def _attach(parent: Tracked, child: Tracked) -> None:
     """Makes parent the owner of child. The caller holds both locks."""
     if _parent_of(child) is parent:
         return
     if _parent_of(child) is not None or _root_of(parent) is child:
+        active = _in_clone.get()
+        if active is not None and child in active:
+            _fake_clone_detected.set(True)
+            raise _FakeCloneError
         panic_display("already owned, or would create a cycle")
     _ensure_unborrowed(child)
     child._borrow_parent = weakref.ref(parent)
     child._borrow_lock.notify_all()  # waiters must move to the new root
+
+
+def detach(parent: Tracked, child: object) -> None:
+    """
+    Detaches `child` from `parent`'s ownership tree so it can be moved into
+    a new owner without triggering `cannot move a value out of its parent`.
+
+    Intended for destructuring a container that has already been consumed via
+    `move()` / `Moved.take()`, or for custom ownership wrappers. No-ops if
+    `child` is not a `Tracked` child or is not currently owned by `parent`.
+    """
+    if not _is_child(child):
+        return
+    # is_child already validates that child is Tracked
+    tracked = cast(Tracked, child)
+    with _locked(parent, tracked) as conds:
+        if _parent_of(tracked) is not parent:
+            return
+        _ensure_unborrowed(tracked)
+        tracked._borrow_parent = None
+        for cond in conds:
+            cond.notify_all()
 
 
 # --- owned values ---
@@ -261,7 +311,10 @@ class Moved[O]:
         return owned
 
 
-class Clone(ABC):
+_DETACH_TOKEN = object()
+
+
+class Clone(Tracked, ABC):
     __slots__ = ()
 
     @abstractmethod
@@ -270,8 +323,23 @@ class Clone(ABC):
 
     @final
     def clone(self) -> Self:
-        obj: Self = self._clone()
-        actually_cloned = self is not obj
+        tracked_objs: list[Tracked] = [self]
+        if isinstance(self, Owned):
+            inner = self.get()
+            if _is_child(inner):
+                tracked_objs.append(cast(Tracked, inner))
+        token_objs = _in_clone.set([self])
+        token_flag = _fake_clone_detected.set(False)
+        try:
+            obj: Self = self._clone()
+        except _FakeCloneError:
+            panic_display("clone must produce a different object")
+        finally:
+            fake = _fake_clone_detected.get()
+            _in_clone.reset(token_objs)
+            _fake_clone_detected.reset(token_flag)
+
+        actually_cloned = (not fake) and (self is not obj)
 
         if (
             isinstance(self, Owned)
@@ -474,6 +542,10 @@ class Ref[T](Tracked, ABC):
                 states = [o._borrow_state for o in _reachable(self._val)]
 
                 def ready() -> bool:
+                    if isinstance(self, MutableRef) and _ancestors_have_readers(
+                        self._val, me
+                    ):
+                        return False
                     return _ancestors_allow(self._val, me) and all(
                         self._available(s, me) for s in states
                     )

@@ -30,7 +30,7 @@ def test_some_preserves_value() -> None:
     value = Box(1)
     option = Some(value)
 
-    assert option.val == value
+    assert option.val == Box(1)
 
 
 # --- Predicates ---

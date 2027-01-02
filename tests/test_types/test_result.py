@@ -382,8 +382,32 @@ def test_as_ref_on_err() -> None:
         assert ~ref == Error(Box(42))
 
 
-@pytest.mark.xfail
-def test_mut_borrow_doesnt_cover_whole_object() -> None:
+def test_reborrow_mut() -> None:
+    original: Result[Box, Error] = Err(Error(Box(42)))
+
+    result = original.as_mut()
+
+    assert isinstance(result, Err)
+    with result.error as ref:
+        assert isinstance(ref, MutableRef)
+        assert ~ref == Error(Box(42))
+        (~ref).exc.add(1)
+        (~ref).exc.add(1)
+
+
+def test_can_read_inside_mut() -> None:
+    original: Result[Box, Error] = Err(Error(Box(42)))
+
+    result = original.as_mut()
+
+    assert isinstance(result, Err)
+    with result.error as ref:
+        assert isinstance(ref, MutableRef)
+        assert ~ref == Error(Box(42))
+        (~ref).exc.value()
+
+
+def test_cannot_mut_inside_immut_ref() -> None:
     original: Result[Box, Error] = Err(Error(Box(42)))
 
     result = original.as_ref()
@@ -392,9 +416,8 @@ def test_mut_borrow_doesnt_cover_whole_object() -> None:
     with result.error as ref:
         assert isinstance(ref, ImmutableRef)
         assert ~ref == Error(Box(42))
-        (~ref).exc.add(
-            1  # should not be possible because there is a mut ref on the Error
-        )
+        with pytest.raises(RuntimeError, match="would deadlock"):
+            (~ref).exc.add(1)
 
 
 def test_as_mut_on_ok() -> None:

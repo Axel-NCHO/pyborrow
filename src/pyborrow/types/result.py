@@ -13,6 +13,7 @@ from pyborrow.borrow import Owned
 from pyborrow.borrow import _unsupported_type
 from pyborrow.borrow import borrow_mut_wait
 from pyborrow.borrow import borrow_wait
+from pyborrow.borrow import detach
 from pyborrow.borrow import make_owned
 from pyborrow.borrow import moves
 from pyborrow.borrow import mutates
@@ -64,6 +65,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return Some(val)
             case Err(_):
                 return Empty()
@@ -80,6 +82,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
             case Ok(val):
                 return Empty()
             case Err(error):
+                detach(result, error)
                 return Some(error)
         _unsupported_type(type(result))
 
@@ -125,8 +128,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return Ok(FnOnce(f)(val))
             case Err(error):
+                detach(result, error)
                 return Err(error)
         _unsupported_type(type(result))
 
@@ -140,6 +145,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return FnOnce(f)(val)
             case Err(_):
                 return make_owned(default)
@@ -159,8 +165,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return FnOnce(f)(val)
             case Err(error):
+                detach(result, error)
                 return make_owned(FnOnce(default)(error))
         _unsupported_type(type(result))
 
@@ -178,8 +186,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return Ok(val)
             case Err(error):
+                detach(result, error)
                 return Err(make_owned(FnOnce(op)(error)))
         _unsupported_type(type(result))
 
@@ -296,8 +306,9 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(_):
-                return res.move().take()
+                return res
             case Err(error):
+                detach(result, error)
                 return Err(error)
         _unsupported_type(type(result))
 
@@ -312,8 +323,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return FnOnce(op)(val).move().take()
             case Err(error):
+                detach(result, error)
                 return Err(error)
         _unsupported_type(type(result))
 
@@ -327,9 +340,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return Ok(val)
-            case Err(error):
-                return res.move().take()
+            case Err(_):
+                return res
         _unsupported_type(type(result))
 
     @classmethod
@@ -343,9 +357,11 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return Ok(val)
             case Err(error):
-                return FnOnce(op)(error).move().take()
+                detach(result, error)
+                return make_owned(FnOnce(op)(error))
         _unsupported_type(type(result))
 
     @classmethod
@@ -356,6 +372,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return cast(T, val)
             case Err(_):
                 return make_owned(default)
@@ -371,8 +388,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return cast(T, val)
             case Err(error):
+                detach(result, error)
                 return make_owned(FnOnce(op)(error))
         _unsupported_type(type(result))
 
@@ -384,7 +403,9 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
 
         Calling this method on an Err is undefined behavior.
         """
-        return cast(Ok[T, E], moved.take()).val
+        result = cast(Ok[T, E], moved.take())
+        detach(result, result.val)
+        return result.val
 
     @classmethod
     def _unwrap_err_unchecked(cls, moved: Moved[Result[T, E]]) -> E:
@@ -393,7 +414,9 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
 
         Calling this method on an Ok is undefined behavior.
         """
-        return cast(Err[T, E], moved.take()).error
+        result = cast(Err[T, E], moved.take())
+        detach(result, result.error)
+        return result.error
 
     @classmethod
     def _transpose[R: Borrowable[Any]](
@@ -406,10 +429,12 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(Some(val)):
+                detach(result.val, val)
                 return Some(Ok(val))
             case Ok(Empty()):
                 return Empty()
             case Err(error):
+                detach(result, error)
                 return Some(Err(error))
         _unsupported_type(type(result))
 
@@ -423,8 +448,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(inner):
+                detach(result, inner)
                 return cast(Result[R, E], inner)
             case Err(error):
+                detach(result, error)
                 return Err(error)
         _unsupported_type(type(result))
 
