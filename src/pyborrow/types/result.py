@@ -18,7 +18,7 @@ from pyborrow.borrow import make_owned
 from pyborrow.borrow import moves
 from pyborrow.borrow import mutates
 from pyborrow.borrow import reads
-from pyborrow.types.func import FnOnce
+from pyborrow.types.func import to_fnonce
 
 
 class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
@@ -40,7 +40,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         if isinstance(result, Ok):
             val = result.val
             detach(result, val)
-            return FnOnce(pred)(val)
+            return to_fnonce(pred)(val)
         return False
 
     @reads
@@ -61,7 +61,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         if isinstance(result, Err):
             error = result.error
             detach(result, error)
-            return FnOnce(pred)(error)
+            return to_fnonce(pred)(error)
         return False
 
     @classmethod
@@ -135,7 +135,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 detach(result, val)
-                return Ok(FnOnce(f)(val))
+                return Ok(to_fnonce(f)(val))
             case Err(error):
                 detach(result, error)
                 return Err(error)
@@ -152,7 +152,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 detach(result, val)
-                return make_owned(FnOnce(f)(val))
+                return make_owned(to_fnonce(f)(val))
             case Err(_):
                 return make_owned(default)
         _unsupported_type(type(result))
@@ -172,10 +172,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 detach(result, val)
-                return make_owned(FnOnce(f)(val))
+                return make_owned(to_fnonce(f)(val))
             case Err(error):
                 detach(result, error)
-                return make_owned(FnOnce(default)(error))
+                return make_owned(to_fnonce(default)(error))
         _unsupported_type(type(result))
 
     @classmethod
@@ -196,7 +196,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
                 return Ok(val)
             case Err(error):
                 detach(result, error)
-                return Err(make_owned(FnOnce(op)(error)))
+                return Err(make_owned(to_fnonce(op)(error)))
         _unsupported_type(type(result))
 
     @classmethod
@@ -213,7 +213,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 with borrow_wait(val) as ref:
-                    FnOnce(f)(ref)
+                    to_fnonce(f)(ref)
             case Err(_):
                 pass
             case _:
@@ -236,7 +236,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
                 pass
             case Err(error):
                 with borrow_wait(error) as ref:
-                    FnOnce(f)(ref)
+                    to_fnonce(f)(ref)
             case _:
                 _unsupported_type(type(result))
         return result
@@ -334,7 +334,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 detach(result, val)
-                return make_owned(FnOnce(op)(val))
+                return make_owned(to_fnonce(op)(val))
             case Err(error):
                 detach(result, error)
                 return Err(error)
@@ -371,7 +371,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
                 return Ok(val)
             case Err(error):
                 detach(result, error)
-                return make_owned(FnOnce(op)(error))
+                return make_owned(to_fnonce(op)(error))
         _unsupported_type(type(result))
 
     @classmethod
@@ -402,7 +402,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
                 return cast(T, val)
             case Err(error):
                 detach(result, error)
-                return make_owned(FnOnce(op)(error))
+                return make_owned(to_fnonce(op)(error))
         _unsupported_type(type(result))
 
     @classmethod
@@ -576,7 +576,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         if isinstance(option, Some):
             val = option.val
             detach(option, val)
-            return FnOnce(pred)(val)
+            return to_fnonce(pred)(val)
         return False
 
     @reads
@@ -599,7 +599,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         if isinstance(option, Some):
             val = option.val
             detach(option, val)
-            return FnOnce(pred)(val)
+            return to_fnonce(pred)(val)
         _unsupported_type(type(option))
 
     @reads
@@ -686,7 +686,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
                 result: T = val
                 return result
             case _:
-                return make_owned(FnOnce(f)())
+                return make_owned(to_fnonce(f)())
 
     @classmethod
     def _unwrap_unchecked(cls, moved: Moved[Option[T]]) -> T:
@@ -709,7 +709,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         match option:
             case Some(val):
                 detach(option, val)
-                return Some(FnOnce(f)(val))
+                return Some(to_fnonce(f)(val))
             case _:
                 return Empty()
 
@@ -725,7 +725,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         match option:
             case Some(val):
                 with borrow_wait(val) as ref:
-                    FnOnce(f)(ref)
+                    to_fnonce(f)(ref)
             case _:
                 pass
         return option
@@ -742,7 +742,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         match option:
             case Some(val):
                 detach(option, val)
-                return make_owned(FnOnce(f)(val))
+                return make_owned(to_fnonce(f)(val))
             case _:
                 return make_owned(default)
 
@@ -761,9 +761,9 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         match option:
             case Some(val):
                 detach(option, val)
-                return make_owned(FnOnce(f)(val))
+                return make_owned(to_fnonce(f)(val))
             case _:
-                return make_owned(FnOnce(default)())
+                return make_owned(to_fnonce(default)())
 
     is_some_and = moves(_is_some_and)
     is_none_or = moves(_is_none_or)

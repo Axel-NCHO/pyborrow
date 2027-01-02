@@ -13,7 +13,7 @@ from pyborrow.borrow import Owned
 from pyborrow.borrow import moves
 from pyborrow.borrow import moves_fn
 from pyborrow.borrow import mutates
-from pyborrow.types.func import FnMut
+from pyborrow.types.func import to_fnmut
 from pyborrow.types.result import Empty
 from pyborrow.types.result import Option
 from pyborrow.types.result import Some
@@ -51,7 +51,7 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
         """
         Takes a closure and creates an iterator which calls that closure on each element.
         """
-        return Iterator(map(FnMut(fn), moved.take()))
+        return Iterator(map(to_fnmut(fn), moved.take()))
 
     @classmethod
     def _filter[B: Borrowable[Any]](
@@ -62,7 +62,7 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
         """
         Creates an iterator which uses a closure to determine if an element should be yielded.
         """
-        pred = FnMut(fn)
+        pred = to_fnmut(fn)
 
         def keep(item: B) -> bool:
             with item.borrow_wait() as ref:

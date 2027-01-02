@@ -107,6 +107,18 @@ class FnMut[**P, O]:
             return self.__fn(*args, **kwds)
 
 
+def to_fnmut[**P, O](fn: Callable[P, O]) -> FnMut[P, O]:
+    """
+    Returns the same function if it's already an FnMut,
+    or tries to create a new FnMut.
+
+    Rejects Fn and FnOnce.
+    """
+    if isinstance(fn, (Fn, FnOnce)):
+        panic_display("expected FnMut")
+    return _to_fn(fn, FnMut)
+
+
 class Fn[**P, O]:
     """
     A closure that can be called repeatedly and does mot mutate state.
@@ -124,6 +136,18 @@ class Fn[**P, O]:
     def __call__(self, *args: P.args, **kwds: P.kwargs) -> O:
         with borrow_captures(self.__fn, borrow_wait):
             return self.__fn(*args, **kwds)
+
+
+def to_fn[**P, O](fn: Callable[P, O]) -> Fn[P, O]:
+    """
+    Returns the same function if it's already an Fn,
+    or tries to create a new Fn.
+
+    Rejects FnMut and FnOnce.
+    """
+    if isinstance(fn, (FnMut, FnOnce)):
+        panic_display("expected Fn")
+    return _to_fn(fn, Fn)
 
 
 class FnOnce[**P, O]:
@@ -146,3 +170,24 @@ class FnOnce[**P, O]:
 
         with borrow_captures(fn, borrow_mut_wait):
             return fn(*args, **kwds)
+
+
+def to_fnonce[**P, O](fn: Callable[P, O]) -> FnOnce[P, O]:
+    """
+    Returns the same function if it's already an FnOnce,
+    or tries to create a new FnOnce.
+
+    Rejects FnMut and Fn.
+    """
+    if isinstance(fn, (Fn, FnMut)):
+        panic_display("expected FnOnce")
+    return _to_fn(fn, FnOnce)
+
+
+def _to_fn[**P, O, F: Fn[..., Any] | FnMut[..., Any] | FnOnce[..., Any]](
+    fn: Callable[P, O],
+    fn_type: type[F],
+) -> F:
+    if isinstance(fn, fn_type):
+        return fn
+    return fn_type(fn)
