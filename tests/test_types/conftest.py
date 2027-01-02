@@ -4,11 +4,8 @@ from typing import Self
 from typing import override
 
 from pyborrow.borrow import Clone
-from pyborrow.borrow import ImmutableRef
 from pyborrow.borrow import Moved
-from pyborrow.borrow import MutableRef
 from pyborrow.borrow import Owned
-from pyborrow.borrow import Ref
 from pyborrow.borrow import clone
 from pyborrow.borrow import moves
 from pyborrow.borrow import mutates
@@ -32,22 +29,18 @@ class Box(Owned["Box"], Clone):
     def __hash__(self) -> int:
         return hash(self.val)
 
-    @classmethod
-    def _add(
-        cls, ref: MutableRef[Self], amount: int = 1, *, times: int = 1
-    ) -> None:
-        (~ref).val += amount * times
+    @mutates
+    def add(self, amount: int = 1, *, times: int = 1) -> None:
+        self.val += amount * times
 
-    @classmethod
-    def _value(cls, ref: ImmutableRef[Self]) -> int:
-        return (~ref).val
+    @reads
+    def value(self) -> int:
+        return self.val
 
-    @classmethod
-    def _fail(cls, ref: Ref[Self]) -> None:
+    def _fail(self) -> None:
         raise ValueError("boom")
 
-    @classmethod
-    def _call(cls, ref: Ref[Self], fn: Callable[..., Any]) -> Any:
+    def _call(self, fn: Callable[..., Any]) -> Any:
         return fn()
 
     @classmethod
@@ -71,8 +64,6 @@ class Box(Owned["Box"], Clone):
     def _clone(self) -> Self:
         return type(self)(clone(self.val))
 
-    add = mutates(_add)
-    value = reads(_value)
     fail_read = reads(_fail)
     fail_write = mutates(_fail)
     while_reading = reads(_call)

@@ -9,7 +9,6 @@ from typing import overload
 from pyborrow.borrow import Borrowable
 from pyborrow.borrow import ImmutableRef
 from pyborrow.borrow import Moved
-from pyborrow.borrow import MutableRef
 from pyborrow.borrow import Owned
 from pyborrow.borrow import moves
 from pyborrow.borrow import moves_fn
@@ -32,13 +31,13 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
         with moved.take().borrow_mut_wait() as ref:
             yield from (~ref).__source
 
-    @classmethod
-    def _next(cls, ref: MutableRef[Self]) -> Option[Item]:
+    @mutates
+    def next(self) -> Option[Item]:
         """
         Advances the iterator and returns the next value.
         Returns None when iteration is finished.
         """
-        if (item := next((~ref).__source, None)) is not None:
+        if (item := next(self.__source, None)) is not None:
             return Some(item)
         return Empty()
 
@@ -88,7 +87,6 @@ class Iterator[Item: Borrowable[Any]](Owned["Iterator[Item]"]):
     def from_iter(cls, into_iter: Moved[IntoIterator[Item]], /) -> Self:
         return cls(into_iter.take().into_iter())
 
-    next = mutates(_next)
     map = moves(_map)
     collect = moves(_collect)
     into_iter = moves(_into_iter)

@@ -894,76 +894,45 @@ def detach(parent: Tracked, child: object) -> None:
 
 
 # in BoundFn..., Any refers to "cls"/"self"
-type BoundFnReads[T, **P, R] = Callable[Concatenate[Any, ImmutableRef[T], P], R]
-type BoundFnMutates[T, **P, R] = Callable[Concatenate[Any, MutableRef[T], P], R]
-type FnReads[T, **P, R] = Callable[Concatenate[ImmutableRef[T], P], R]
-type FnMutates[T, **P, R] = Callable[Concatenate[MutableRef[T], P], R]
-type FnHidesBorrow[T, **P, R] = Callable[Concatenate[Owned[T], P], R]
 type BoundFnMoves[O, **P, R] = Callable[Concatenate[Any, Moved[O], P], R]
 type FnMoves[O: Owned[Any], **P, R] = Callable[Concatenate[Moved[O], P], R]
 type FnHidesMove[O: Owned[Any], **P, R] = Callable[Concatenate[O, P], R]
 
 
-def reads[T, **P, R](fn: BoundFnReads[T, P, R]) -> FnHidesBorrow[T, P, R]:
+def reads[T: Owned[Any], **P, R](
+    fn: Callable[Concatenate[T, P], R],
+) -> Callable[Concatenate[T | Ref[Any], P], R]:
     """
-    Runs a method under an immutable borrow, waiting if needed.
+    Runs fn under an immutable borrow, waiting if needed.
     """
-    return _borrows("borrow_wait", fn, bound=True)
+    return _borrows("borrow_wait", fn)
 
 
-def reads_nowait[T, **P, R](
-    fn: BoundFnReads[T, P, R],
-) -> FnHidesBorrow[T, P, R]:
+def reads_nowait[T: Owned[Any], **P, R](
+    fn: Callable[Concatenate[T, P], R],
+) -> Callable[Concatenate[T | Ref[Any], P], R]:
     """
-    Runs a method under an immutable borrow, raising if unavailable.
+    Runs fn under an immutable borrow, raising if unavailable.
     """
-    return _borrows("borrow", fn, bound=True)
+    return _borrows("borrow", fn)
 
 
-def reads_fn[T, **P, R](fn: FnReads[T, P, R]) -> FnHidesBorrow[T, P, R]:
+def mutates[T: Owned[Any], **P, R](
+    fn: Callable[Concatenate[T, P], R],
+) -> Callable[Concatenate[T | MutableRef[Any], P], R]:
     """
-    Runs a free function under an immutable borrow, waiting if needed.
+    Runs fn under a mutable borrow, waiting if needed.
     """
-    return _borrows("borrow_wait", fn, bound=False)
+    return _borrows("borrow_mut_wait", fn)
 
 
-def reads_fn_nowait[T, **P, R](fn: FnReads[T, P, R]) -> FnHidesBorrow[T, P, R]:
+def mutates_nowait[T: Owned[Any], **P, R](
+    fn: Callable[Concatenate[T, P], R],
+) -> Callable[Concatenate[T | MutableRef[Any], P], R]:
     """
-    Runs a free fnction under an immutable borrow, raising if unavailable.
+    Runs fn under a mutable borrow, raising if unavailable.
     """
-    return _borrows("borrow", fn, bound=False)
-
-
-def mutates[T, **P, R](fn: BoundFnMutates[T, P, R]) -> FnHidesBorrow[T, P, R]:
-    """
-    Runs a method under a mutable borrow, waiting if needed.
-    """
-    return _borrows("borrow_mut_wait", fn, bound=True)
-
-
-def mutates_nowait[T, **P, R](
-    fn: BoundFnMutates[T, P, R],
-) -> FnHidesBorrow[T, P, R]:
-    """
-    Runs a method under a mutable borrow, raising if unavailable.
-    """
-    return _borrows("borrow_mut", fn, bound=True)
-
-
-def mutates_fn[T, **P, R](fn: FnMutates[T, P, R]) -> FnHidesBorrow[T, P, R]:
-    """
-    Runs a free function under a mutable borrow, waiting if needed.
-    """
-    return _borrows("borrow_mut_wait", fn, bound=False)
-
-
-def mutates_fn_nowait[T, **P, R](
-    fn: FnMutates[T, P, R],
-) -> FnHidesBorrow[T, P, R]:
-    """
-    Runs a free function under a mutable borrow, raising if unavailable.
-    """
-    return _borrows("borrow_mut", fn, bound=False)
+    return _borrows("borrow_mut", fn)
 
 
 def moves[O: Owned[Any], **P, R](
@@ -985,18 +954,50 @@ def moves_fn[O: Owned[Any], **P, R](
     return _moves(fn, bound=False)
 
 
-def _borrows(
-    acquire_fn: str, fn: Callable[..., Any], *, bound: bool
-) -> Callable[..., Any]:
+_held: ContextVar[tuple[tuple[object, MutableRef[Any]], ...]] = ContextVar(
+    "_held", default=()
+)
+"""
+MutableRef-s held by a decorator during a function call in this thread
+"""
+
+
+def _held_ref(obj: object) -> object:
+    """
+    The mutable ref a decorator holds on obj in this thread, else obj.
+    """
+    me = get_ident()
+    for target, ref in reversed(_held.get()):
+        if target is obj and ref._owner == me and ref.is_active():
+            return ref
+    return obj
+
+
+def _borrows[T, **P, R](
+    acquire: str, fn: Callable[Concatenate[T, P], R]
+) -> Callable[Concatenate[Any, P], R]:
     check_exits_before_borrow_ends(fn)
-    name = cast(Any, fn).__name__
-    borrow_from = methodcaller(acquire_fn)
+    borrow_from = methodcaller(acquire)
+    mutable = "mut" in acquire
 
     @wraps(fn)
-    def method(self: Owned[Any], /, *args: Any, **kwargs: Any) -> Any:
-        with borrow_from(self) as ref:
-            target = getattr(type(self), name) if bound else fn
-            return target(ref, *args, **kwargs)
+    def method(obj: T | Ref[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
+        if mutable and isinstance(obj, ImmutableRef):
+            panic_display("cannot mutably borrow through an immutable ref")
+
+        with borrow_from(_held_ref(obj)) as ref:
+            target = ref
+            while isinstance(target, Ref):
+                target = target._val
+
+            held = _held.get()
+            if isinstance(ref, MutableRef):
+                held = (*held, (target, ref))
+            token = _held.set(held)
+            try:
+                return fn(cast(T, target), *args, **kwargs)
+            finally:
+                _held.reset(token)
 
     return method
 

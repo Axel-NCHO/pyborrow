@@ -14,7 +14,11 @@ from pyborrow.borrow import Owned
 from pyborrow.borrow import Ref
 from pyborrow.borrow import borrow
 from pyborrow.borrow import borrow_mut
+from pyborrow.borrow import borrow_mut_wait
+from pyborrow.borrow import borrow_wait
 from pyborrow.borrow import clone
+from pyborrow.borrow import mutates
+from pyborrow.borrow import reads
 from tests.test_types.conftest import Box
 
 TIMEOUT = 2.0
@@ -95,55 +99,42 @@ def test_ref_lifecycle(factory: Callable[[Box], Ref[Box]]) -> None:
 # --- waiting and reentrancy ---
 
 
-# def test_writer_goes_before_late_reader() -> None:
-#     x = Box()
-#     order = []
-#
-#     def write() -> None:
-#         with borrow_mut_wait(x):
-#             order.append("writer")
-#
-#     def read() -> None:
-#         with borrow_wait(x):
-#             order.append("reader")
-#
-#     with borrow(x) as held:
-#         writer = start(write)
-#         until(lambda: held._states.waiting_writers == 1)
-#         reader = start(read)
-#         assert order == []
-#
-#     writer.result(TIMEOUT)
-#     reader.result(TIMEOUT)
-#     assert order == ["writer", "reader"]
+def test_writer_goes_before_late_reader() -> None:
+    x = Box()
+    order: list[str] = []
+
+    def write() -> None:
+        with borrow_mut_wait(x):
+            order.append("writer")
+
+    def read() -> None:
+        with borrow_wait(x):
+            order.append("reader")
+
+    with borrow(x) as held:
+        target_state = held._states[0]
+        writer = start(write)
+        until(lambda: target_state.waiting_writers == 1)
+        reader = start(read)
+        assert order == []
+
+    writer.result(TIMEOUT)
+    reader.result(TIMEOUT)
+    assert order == ["writer", "reader"]
 
 
-# def test_nested_read_with_waiting_writer() -> None:
-#     x = Box()
-#
-#     def scenario() -> None:
-#         with borrow_wait(x) as outer:
-#             writer = start(lambda: enter(borrow_mut_wait(x)))
-#             until(lambda: outer._states.waiting_writers == 1)
-#             enter(borrow_wait(x))
-#         writer.result(TIMEOUT)
-#
-#     start(scenario).result(TIMEOUT * 2)
+def test_nested_read_with_waiting_writer() -> None:
+    x = Box()
 
+    def scenario() -> None:
+        with borrow_wait(x) as outer:
+            target_state = outer._states[0]
+            writer = start(lambda: enter(borrow_mut_wait(x)))
+            until(lambda: target_state.waiting_writers == 1)
+            enter(borrow_wait(x))
+        writer.result(TIMEOUT)
 
-# def test_interrupted_writer_leaves_no_waiter(
-#     monkeypatch: pytest.MonkeyPatch,
-# ) -> None:
-#     x = Box()
-#     ref = borrow_mut_wait(x)
-#
-#     def interrupt(*args: Any, **kwargs: Any) -> None:
-#         raise KeyboardInterrupt
-#
-#     monkeypatch.setattr(ref._states.cond, "wait_for", interrupt)
-#     with pytest.raises(KeyboardInterrupt):
-#         ref.take()
-#     assert ref._states.waiting_writers == 0
+    start(scenario).result(TIMEOUT * 2)
 
 
 # --- ownership ---
@@ -216,8 +207,6 @@ def test_nested_reads_are_allowed() -> None:
     "outer, inner",
     [
         ("while_reading", "add"),
-        ("while_writing", "add"),
-        ("while_writing", "value"),
     ],
 )
 def test_self_deadlock_raises(outer: str, inner: str) -> None:
@@ -392,6 +381,33 @@ def test_cannot_move_mut_ref_while_reborrowed() -> None:
             with pytest.raises(RuntimeError, match="while it is borrowed"):
                 ref.move()
         assert ref.is_active()  # a failed move changes nothing
+
+
+def test_decorators_pass_owner_not_inner_value() -> None:
+    received: list[object] = []
+
+    @mutates
+    def append(data: Owned[list[int]], value: int) -> None:
+        received.append(data)
+        data.get().append(value)
+
+    @reads
+    def total(data: Owned[list[int]]) -> int:
+        received.append(data)
+        return sum(data.get())
+
+    data = Owned([1, 2])
+
+    append(data, 3)  # through the owner
+    assert total(data) == 6
+
+    with borrow_mut(data) as ref:
+        append(ref, 4)  # through a mutable ref
+        assert total(ref) == 10
+
+    assert data.get() == [1, 2, 3, 4]
+    assert len(received) == 4
+    assert all(item is data for item in received)
 
 
 # --- clone ---

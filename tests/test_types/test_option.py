@@ -251,7 +251,7 @@ def test_as_mut_some() -> None:
     assert isinstance(result, Some)
 
     with result.unwrap() as ref:
-        (~ref)._add(ref, 4)
+        Box.add(ref, 4)
 
     assert option.unwrap() == 4
 
@@ -271,7 +271,7 @@ def test_ref_as_mut_some() -> None:
     assert isinstance(result, Some)
 
     with result.unwrap() as inner_ref:
-        (~inner_ref)._add(inner_ref, 4)
+        Box.add(inner_ref, 4)
 
     assert option.unwrap() == 4
 

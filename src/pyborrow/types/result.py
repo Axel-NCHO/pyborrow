@@ -22,12 +22,12 @@ from pyborrow.types.func import FnOnce
 
 
 class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
-    @classmethod
-    def _is_ok(cls, result: ImmutableRef[Result[T, E]]) -> bool:
+    @reads
+    def is_ok(self) -> bool:
         """
         Returns True if the result is Ok.
         """
-        return isinstance(~result, Ok)
+        return isinstance(self, Ok)
 
     @classmethod
     def _is_ok_and(
@@ -39,12 +39,12 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         return isinstance(result, Ok) and FnOnce(pred)(result.val)
 
-    @classmethod
-    def _is_err(cls, result: ImmutableRef[Result[Any, Any]]) -> bool:
+    @reads
+    def is_err(self) -> bool:
         """
         Returns True if the result is Err.
         """
-        return isinstance(~result, Err)
+        return isinstance(self, Err)
 
     @classmethod
     def _is_err_and(
@@ -86,36 +86,34 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
                 return Some(error)
         _unsupported_type(type(result))
 
-    @classmethod
-    def _as_ref(
-        cls,
-        ref: ImmutableRef[Result[T, E]],
+    @reads
+    def as_ref(
+        self,
     ) -> Result[ImmutableRef[T], ImmutableRef[E]]:
         """
         Converts from Result[T, E] to Result[&T, &E].
         Produces a new Result, containing a reference into the original, leaving the original in place.
         """
-        match ~ref:
+        match self:
             case Ok(val):
                 return Ok(borrow_wait(val))
             case Err(error):
                 return Err(borrow_wait(error))
-        _unsupported_type(type(~ref))
+        _unsupported_type(type(self))
 
-    @classmethod
-    def _as_mut(
-        cls,
-        ref: MutableRef[Result[T, E]],
+    @mutates
+    def as_mut(
+        self,
     ) -> Result[MutableRef[T], MutableRef[E]]:
         """
         Converts from Option[T] to Option[&mut T].
         """
-        match ~ref:
+        match self:
             case Ok(val):
                 return Ok(borrow_mut_wait(val))
             case Err(error):
                 return Err(borrow_mut_wait(error))
-        _unsupported_type(type(~ref))
+        _unsupported_type(type(self))
 
     @classmethod
     def _map[U: Borrowable[Any]](
@@ -455,14 +453,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
                 return Err(error)
         _unsupported_type(type(result))
 
-    is_ok = reads(_is_ok)
     is_ok_and = moves(_is_ok_and)
-    is_err = reads(_is_err)
     is_err_and = moves(_is_err_and)
     ok = moves(_ok)
     err = moves(_err)
-    as_ref = reads(_as_ref)
-    as_mut = mutates(_as_mut)
     map = moves(_map)
     map_or = moves(_map_or)
     map_or_else = moves(_map_or_else)
@@ -552,12 +546,12 @@ class Err[T: Borrowable[Any], E: Borrowable[Any]](Result[T, E]):
 class Option[T: Borrowable[Any]](Owned["Option[T]"]):
     __slots__ = ()
 
-    @classmethod
-    def _is_some(cls, option: ImmutableRef[Option[T]]) -> bool:
+    @reads
+    def is_some(self) -> bool:
         """
         Returns True if the option is a Some value.
         """
-        return isinstance(~option, Some)
+        return isinstance(self, Some)
 
     @classmethod
     def _is_some_and(
@@ -569,12 +563,12 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         option = moved.take()
         return isinstance(option, Some) and FnOnce(pred)(option.val)
 
-    @classmethod
-    def _is_none(cls, option: ImmutableRef[Option[Any]]) -> bool:
+    @reads
+    def is_none(self) -> bool:
         """
         Returns True if the option is a None value.
         """
-        return isinstance(~option, Empty)
+        return isinstance(self, Empty)
 
     @classmethod
     def _is_none_or(
@@ -590,29 +584,27 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
             return FnOnce(pred)(option.val)
         _unsupported_type(type(option))
 
-    @classmethod
-    def _as_ref(
-        cls,
-        ref: ImmutableRef[Option[T]],
+    @reads
+    def as_ref(
+        self,
     ) -> Option[ImmutableRef[T]]:
         """
         Converts from Option[T] to Option[&T].
         """
-        match ~ref:
+        match self:
             case Some(val):
                 return Some(borrow_wait(val))
             case _:
                 return Empty()
 
-    @classmethod
-    def _as_mut(
-        cls,
-        option: MutableRef[Option[T]],
+    @mutates
+    def as_mut(
+        self,
     ) -> Option[MutableRef[T]]:
         """
         Converts from Option[T] to Option[&mut T].
         """
-        match ~option:
+        match self:
             case Some(val):
                 return Some(borrow_mut_wait(val))
             case _:
@@ -747,12 +739,8 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
             case _:
                 return make_owned(FnOnce(default)())
 
-    is_some = reads(_is_some)
     is_some_and = moves(_is_some_and)
-    is_none = reads(_is_none)
     is_none_or = moves(_is_none_or)
-    as_ref = reads(_as_ref)
-    as_mut = mutates(_as_mut)
     expect = moves(_expect)
     unwrap = moves(_unwrap)
     unwrap_or = moves(_unwrap_or)
