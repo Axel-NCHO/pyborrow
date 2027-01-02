@@ -37,7 +37,11 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         Returns True if the result is Ok and the value inside of it matches a predicate.
         """
         result = moved.take()
-        return isinstance(result, Ok) and FnOnce(pred)(result.val)
+        if isinstance(result, Ok):
+            val = result.val
+            detach(result, val)
+            return FnOnce(pred)(val)
+        return False
 
     @reads
     def is_err(self) -> bool:
@@ -54,7 +58,11 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         Returns True if the result is Err and the value inside of it matches a predicate.
         """
         result = moved.take()
-        return isinstance(result, Err) and FnOnce(pred)(result.error)
+        if isinstance(result, Err):
+            error = result.error
+            detach(result, error)
+            return FnOnce(pred)(error)
+        return False
 
     @classmethod
     def _ok(cls, moved: Moved[Result[T, E]]) -> Option[T]:
@@ -106,7 +114,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         self,
     ) -> Result[MutableRef[T], MutableRef[E]]:
         """
-        Converts from Option[T] to Option[&mut T].
+        Converts from Result[T] to Result[&mut T].
         """
         match self:
             case Ok(val):
@@ -144,7 +152,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 detach(result, val)
-                return FnOnce(f)(val)
+                return make_owned(FnOnce(f)(val))
             case Err(_):
                 return make_owned(default)
         _unsupported_type(type(result))
@@ -164,7 +172,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         match result:
             case Ok(val):
                 detach(result, val)
-                return FnOnce(f)(val)
+                return make_owned(FnOnce(f)(val))
             case Err(error):
                 detach(result, error)
                 return make_owned(FnOnce(default)(error))
@@ -243,6 +251,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return cast(T, val)
             case Err(_):
                 _expect_failed(msg)
@@ -260,6 +269,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         result = moved.take()
         match result:
             case Ok(val):
+                detach(result, val)
                 return cast(T, val)
             case Err(_):
                 _result_unwrap_failed()
@@ -274,9 +284,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         """
         result = moved.take()
         match result:
-            case Ok(val):
+            case Ok(_):
                 _expect_failed(msg)
             case Err(error):
+                detach(result, error)
                 return cast(E, error)
         _unsupported_type(type(result))
 
@@ -288,9 +299,10 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         """
         result = moved.take()
         match result:
-            case Ok(val):
+            case Ok(_):
                 _result_unwrap_err_failed()
             case Err(error):
+                detach(result, error)
                 return cast(E, error)
         _unsupported_type(type(result))
 
@@ -483,7 +495,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         cls, ref: ImmutableRef[Result[T, E]]
     ) -> Result[ImmutableRef[T], ImmutableRef[E]]:
         """
-        Converts from &Option[T] to Option[&T].
+        Converts from &Result[T] to Result[&T].
         """
         return (~ref).as_ref()
 
@@ -492,7 +504,7 @@ class Result[T: Borrowable[Any], E: Borrowable[Any]](Owned["Result[T, E]"]):
         cls, ref: MutableRef[Result[T, E]]
     ) -> Result[MutableRef[T], MutableRef[E]]:
         """
-        Converts from &mut Option[T] to Option[&mut T].
+        Converts from &mut &mut Result[T] to Result[&mut T].
         """
         option = ~ref
         ref.release()
@@ -561,7 +573,11 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         Returns True if the option is a Some and the value inside of it matches a predicate.
         """
         option = moved.take()
-        return isinstance(option, Some) and FnOnce(pred)(option.val)
+        if isinstance(option, Some):
+            val = option.val
+            detach(option, val)
+            return FnOnce(pred)(val)
+        return False
 
     @reads
     def is_none(self) -> bool:
@@ -581,7 +597,9 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         if isinstance(option, Empty):
             return True
         if isinstance(option, Some):
-            return FnOnce(pred)(option.val)
+            val = option.val
+            detach(option, val)
+            return FnOnce(pred)(val)
         _unsupported_type(type(option))
 
     @reads
@@ -619,6 +637,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         option: Option[T] = moved.take()
         match option:
             case Some(val):
+                detach(option, val)
                 result: T = val
                 return result
             case _:
@@ -630,11 +649,12 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         Returns the contained Some value, consuming the option.
         Because this function may raise, its use is generally discouraged.
         Instead, prefer to use pattern matching and handle the Empty case explicitly,
-        or call unwrap_or, unwrap_or_else, or unwrap_or_default.
+        or call unwrap_or or unwrap_or_else.
         """
         option = moved.take()
         match option:
             case Some(val):
+                detach(option, val)
                 result: T = val
                 return result
             case _:
@@ -648,6 +668,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         option = moved.take()
         match option:
             case Some(val):
+                detach(option, val)
                 result: T = val
                 return result
             case _:
@@ -661,6 +682,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         option = moved.take()
         match option:
             case Some(val):
+                detach(option, val)
                 result: T = val
                 return result
             case _:
@@ -672,8 +694,9 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         Returns the contained Some value, consuming the option, without checking that the value is not Empty.
         Calling this method on Empty is undefined behavior.
         """
-        option = moved.take()
-        return cast(Some[T], option).val
+        option = cast(Some[T], moved.take())
+        detach(option, option.val)
+        return option.val
 
     @classmethod
     def _map[U: Borrowable[Any]](
@@ -685,6 +708,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         option = moved.take()
         match option:
             case Some(val):
+                detach(option, val)
                 return Some(FnOnce(f)(val))
             case _:
                 return Empty()
@@ -717,6 +741,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         option = moved.take()
         match option:
             case Some(val):
+                detach(option, val)
                 return make_owned(FnOnce(f)(val))
             case _:
                 return make_owned(default)
@@ -735,6 +760,7 @@ class Option[T: Borrowable[Any]](Owned["Option[T]"]):
         option = moved.take()
         match option:
             case Some(val):
+                detach(option, val)
                 return make_owned(FnOnce(f)(val))
             case _:
                 return make_owned(FnOnce(default)())
@@ -801,13 +827,10 @@ class Empty[T: Borrowable[Any]](Option[T]):
         return False
 
     def __eq__(self, other: object) -> bool:
-        return other is None or isinstance(other, Empty)
+        return isinstance(other, Empty)
 
     def __hash__(self) -> int:
-        return hash(None)
-
-    def __repr__(self) -> str:
-        return "None"
+        return hash(Empty)
 
 
 def _expect_failed(msg: str) -> Never:
@@ -815,12 +838,12 @@ def _expect_failed(msg: str) -> Never:
 
 
 def _result_unwrap_failed() -> Never:
-    panic_display("called `Result.unwrap()` on a `Err` value")
+    panic_display("called `Result.unwrap()` on an `Err` value")
 
 
 def _result_unwrap_err_failed() -> Never:
-    panic_display("called `Result.unwrap_err()` on a `Ok` value")
+    panic_display("called `Result.unwrap_err()` on an `Ok` value")
 
 
 def _option_unwrap_failed() -> Never:
-    panic_display("called `Option.unwrap()` on a `Empty` value")
+    panic_display("called `Option.unwrap()` on an `Empty` value")

@@ -215,7 +215,7 @@ def test_unwrap_ok() -> None:
 def test_unwrap_err_panics() -> None:
     with pytest.raises(
         RuntimeError,
-        match=re.escape("called `Result.unwrap()` on a `Err` value"),
+        match=re.escape("called `Result.unwrap()` on an `Err` value"),
     ):
         Err(Error(Box(len("failure")))).unwrap()
 
@@ -238,7 +238,7 @@ def test_unwrap_err() -> None:
 def test_unwrap_err_on_ok_panics() -> None:
     with pytest.raises(
         RuntimeError,
-        match=re.escape("called `Result.unwrap_err()` on a `Ok` value"),
+        match=re.escape("called `Result.unwrap_err()` on an `Ok` value"),
     ):
         Ok(Box(42)).unwrap_err()
 

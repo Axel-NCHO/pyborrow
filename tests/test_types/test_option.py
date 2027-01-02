@@ -96,16 +96,16 @@ def test_some_equality_with_value() -> None:
 
 def test_empty_equality() -> None:
     assert Empty() == Empty()
-    assert Empty() == None
+    assert Empty() != None
     assert Empty() != Some(Box(42))
 
 
 def test_empty_hash() -> None:
-    assert hash(Empty[Box]()) == hash(None)
+    assert hash(Empty[Box]()) != hash(None)
 
 
 def test_empty_repr() -> None:
-    assert repr(Empty[Box]()) == "None"
+    assert repr(Empty[Box]()) != repr(None)
 
 
 # --- Unwrapping ---
