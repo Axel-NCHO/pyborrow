@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from contextlib import nullcontext
 from contextvars import ContextVar
 from functools import wraps
+from operator import methodcaller
 from threading import Condition
 from threading import Lock
 from threading import get_ident
@@ -54,9 +55,16 @@ _anchors_lock = Lock()
 _in_clone: ContextVar[list[Tracked] | None] = ContextVar(
     "_in_clone", default=None
 )
+"""
+Objects being cloned in this thread
+"""
 _fake_clone_detected: ContextVar[bool] = ContextVar(
     "_fake_clone_detected", default=False
 )
+"""
+Remembers that a fake clone happened, even if _clone swallows _FakeCloneError
+with a broad except and returns something anyway.
+"""
 
 
 def _anchor(obj: object) -> Tracked:
@@ -133,7 +141,9 @@ class Tracked:
                 cast(Tracked, old)._borrow_parent = None
 
     def _fields(self) -> dict[str, Any]:
-        """All attributes, whether stored in __dict__ or in __slots__."""
+        """
+        All attributes, whether stored in __dict__ or in __slots__.
+        """
         fields = dict(getattr(self, "__dict__", {}))
         for cls in type(self).__mro__:
             slots = cls.__dict__.get("__slots__", ())
@@ -155,8 +165,19 @@ class Tracked:
         ]
 
 
+def _root_of(obj: Tracked) -> Tracked:
+    for obj in _ancestors(obj):
+        pass
+    return obj
+
+
+def _ancestors(obj: Tracked) -> Generator[Tracked]:
+    while (parent := _parent_of(obj)) is not None:
+        yield parent
+        obj = parent
+
+
 def _is_child(value: object) -> bool:
-    """Refs point at objects, they are never owned as part of a tree."""
     return isinstance(value, Tracked) and not isinstance(value, Ref)
 
 
@@ -165,14 +186,10 @@ def _parent_of(obj: Tracked) -> Tracked | None:
     return None if link is None else link()
 
 
-def _root_of(obj: Tracked) -> Tracked:
-    while (parent := _parent_of(obj)) is not None:
-        obj = parent
-    return obj
-
-
 def _reachable(obj: Tracked) -> Generator[Tracked]:
-    """Yields obj first, then all its descendants."""
+    """
+    Yields obj first, then all its descendants.
+    """
     seen: set[int] = set()
     stack = [obj]
     while stack:
@@ -184,7 +201,9 @@ def _reachable(obj: Tracked) -> Generator[Tracked]:
 
 
 def _ancestors_allow(obj: Tracked, me: int) -> bool:
-    """False if another thread has mutable access to an ancestor."""
+    """
+    False if another thread has mutable access to an ancestor.
+    """
     while (parent := _parent_of(obj)) is not None:
         if parent._borrow_state.writer not in (None, me):
             return False
@@ -193,7 +212,9 @@ def _ancestors_allow(obj: Tracked, me: int) -> bool:
 
 
 def _ancestors_have_readers(obj: Tracked, me: int) -> bool:
-    """True if any ancestor has an active reader (other than reborrowing mut)."""
+    """
+    True if any ancestor has an active reader (other than reborrowing mut).
+    """
     while (parent := _parent_of(obj)) is not None:
         readers = parent._borrow_state.readers
         if readers and (len(readers) > 1 or me not in readers):
@@ -204,7 +225,9 @@ def _ancestors_have_readers(obj: Tracked, me: int) -> bool:
 
 @contextmanager
 def _locked(*objs: Tracked) -> Generator[list[Condition]]:
-    """Locks the roots of the trees containing the given objects."""
+    """
+    Locks the roots of the trees containing the given objects.
+    """
     while True:
         roots = [_root_of(o) for o in objs]
         # a fixed locking order prevents deadlocks between threads
@@ -230,7 +253,9 @@ def _ensure_writable(obj: Tracked) -> None:
 
 
 def _ensure_replaceable(root: Tracked) -> None:
-    """A child may be replaced by a thread mutably borrowing its parent."""
+    """
+    A child may be replaced by a thread mutably borrowing its parent.
+    """
     me = get_ident()
     for obj in _reachable(root):
         s = obj._borrow_state
@@ -250,14 +275,10 @@ def _ensure_unborrowed(root: Tracked) -> None:
             panic_display("cannot move a borrowed value")
 
 
-class _FakeCloneError(Exception):
-    """
-    Internal signal used when _clone() tries to re-attach an existing object.
-    """
-
-
 def _attach(parent: Tracked, child: Tracked) -> None:
-    """Makes parent the owner of child. The caller holds both locks."""
+    """
+    Makes parent the owner of child. The caller holds both locks.
+    """
     if _parent_of(child) is parent:
         return
     if _parent_of(child) is not None or _root_of(parent) is child:
@@ -271,37 +292,22 @@ def _attach(parent: Tracked, child: Tracked) -> None:
     child._borrow_lock.notify_all()  # waiters must move to the new root
 
 
-def detach(parent: Tracked, child: object) -> None:
-    """
-    Detaches `child` from `parent`'s ownership tree so it can be moved into
-    a new owner without triggering `cannot move a value out of its parent`.
-
-    Intended for destructuring a container that has already been consumed via
-    `move()` / `Moved.take()`, or for custom ownership wrappers. No-ops if
-    `child` is not a `Tracked` child or is not currently owned by `parent`.
-    """
-    if not _is_child(child):
-        return
-    # is_child already validates that child is Tracked
-    tracked = cast(Tracked, child)
-    with _locked(parent, tracked) as conds:
-        if _parent_of(tracked) is not parent:
-            return
-        _ensure_unborrowed(tracked)
-        tracked._borrow_parent = None
-        for cond in conds:
-            cond.notify_all()
-
-
 # --- owned values ---
 
 
+_MOVE_TOKEN = object()
+
+
 class Moved[O]:
-    """A value in transit, which can be taken exactly once."""
+    """
+    A value in transit, which can be taken exactly once.
+    """
 
     __slots__ = ("__owned",)
 
-    def __init__(self, owned: O) -> None:
+    def __init__(self, owned: O, _token: object) -> None:
+        if _token is not _MOVE_TOKEN:
+            panic_display("object was not moved")
         self.__owned: O | None = owned
 
     def take(self) -> O:
@@ -311,7 +317,10 @@ class Moved[O]:
         return owned
 
 
-_DETACH_TOKEN = object()
+class _FakeCloneError(RuntimeError):
+    """
+    Internal signal used when _clone() tries to re-attach an existing object.
+    """
 
 
 class Clone(Tracked, ABC):
@@ -323,11 +332,14 @@ class Clone(Tracked, ABC):
 
     @final
     def clone(self) -> Self:
-        tracked_objs: list[Tracked] = [self]
+        tracked_objs: list[Tracked] = [
+            self
+        ]  # list of things that must not be reused
         if isinstance(self, Owned):
             inner = self.get()
             if _is_child(inner):
                 tracked_objs.append(cast(Tracked, inner))
+
         token_objs = _in_clone.set([self])
         token_flag = _fake_clone_detected.set(False)
         try:
@@ -359,8 +371,8 @@ def clone[T: None | int | bool | float | str | bytes](obj: T, /) -> T:
 
 
 def clone_owned[T: None | int | bool | float | str | bytes](
-    obj: "Owned[T]", /
-) -> "Owned[T]":
+    obj: Owned[T], /
+) -> Owned[T]:
     return Owned(clone(obj.get()))
 
 
@@ -394,14 +406,16 @@ class Owned[T](Tracked):
         return NotImplemented
 
     def move(self) -> Moved[Self]:
-        """Transfers the content to a new object and invalidates this one."""
+        """
+        Transfers the content to a new object and invalidates this one.
+        """
         with _locked(self):
             self.get()  # raises if already moved
             if _parent_of(self) is not None:
                 panic_display("cannot move a value out of its parent")
             _ensure_unborrowed(self)
 
-            new = Tracked.__new__(type(self))  # skips the subclass __init__
+            new = Tracked.__new__(type(self))
             fields = self._fields()
             for name, value in fields.items():
                 object.__setattr__(new, name, new if value is self else value)
@@ -414,10 +428,13 @@ class Owned[T](Tracked):
                     object.__delattr__(self, name)
             self.__valid = False
             self.__obj = None
-        return Moved(new)
+        return Moved(new, _MOVE_TOKEN)
 
     @contextmanager
     def destroy(self) -> Generator[None]:
+        """
+        self is moved when the cm exits.
+        """
         try:
             yield
         finally:
@@ -534,7 +551,9 @@ class Ref[T](Tracked, ABC):
         return self._owner is not None and not self._released
 
     def take(self) -> None:
-        """Acquires the borrow on the target and all its descendants."""
+        """
+        Acquires the borrow on the target and all its descendants.
+        """
         me = get_ident()
         while True:
             with _locked(self._val) as (cond,):
@@ -576,19 +595,19 @@ class Ref[T](Tracked, ABC):
             self._released = True
             cond.notify_all()
 
-    def borrow(self) -> "ImmutableRef[Self]":
+    def borrow(self) -> ImmutableRef[Self]:
         self._ensure_is_active()
         return borrow(self, check=self._ensure_is_active)
 
-    def borrow_mut(self) -> "MutableRef[Self]":
+    def borrow_mut(self) -> MutableRef[Self]:
         self._ensure_is_active()
         return borrow_mut(self, check=self._ensure_is_active)
 
-    def borrow_wait(self) -> "ImmutableRef[Self]":
+    def borrow_wait(self) -> ImmutableRef[Self]:
         self._ensure_is_active()
         return borrow_wait(self, check=self._ensure_is_active)
 
-    def borrow_mut_wait(self) -> "MutableRef[Self]":
+    def borrow_mut_wait(self) -> MutableRef[Self]:
         self._ensure_is_active()
         return borrow_mut_wait(self, check=self._ensure_is_active)
 
@@ -610,7 +629,9 @@ class Ref[T](Tracked, ABC):
 
     @abstractmethod
     def _own_conflict(self, s: _State, me: int) -> bool:
-        """True if waiting would mean waiting for ourselves."""
+        """
+        True if waiting would mean waiting for ourselves.
+        """
 
     @abstractmethod
     def _available(self, s: _State, me: int) -> bool: ...
@@ -625,7 +646,9 @@ class Ref[T](Tracked, ABC):
     def _queued(
         self, states: list[_State], cond: Condition
     ) -> AbstractContextManager[None]:
-        """Active while waiting for the borrow."""
+        """
+        Active while waiting for the borrow.
+        """
 
 
 class ImmutableRef[T](Ref[T], Clone):
@@ -660,12 +683,16 @@ class ImmutableRef[T](Ref[T], Clone):
 
     @override
     def _clone(self) -> Self:
-        """Creates a sibling ref on the same data. Waits if needed."""
-        return cast(Self, borrow_wait(cast(Any, self._val), check=self._check))
+        """
+        Creates a sibling ref on the same data. Waits if needed.
+        """
+        return cast(Self, borrow_wait(self._val, check=self._check))
 
     def clone_no_wait(self) -> Self:
-        """Creates a sibling ref on the same data. Raises if unavailable."""
-        return cast(Self, borrow(cast(Any, self._val), check=self._check))
+        """
+        Creates a sibling ref on the same data. Raises if unavailable.
+        """
+        return cast(Self, borrow(self._val, check=self._check))
 
 
 class MutableRef[T](Ref[T]):
@@ -707,7 +734,9 @@ class MutableRef[T](Ref[T]):
             cond.notify_all()
 
     def move(self) -> Moved[Self]:
-        """Transfers the borrow to a new ref and deactivates this one."""
+        """
+        Transfers the borrow to a new ref and deactivates this one.
+        """
         with _locked(self, self._val):
             if self._released:
                 panic_display("cannot move a released or moved ref")
@@ -724,10 +753,13 @@ class MutableRef[T](Ref[T]):
             new._states = self._states
             new._pending_enter = self._owner is not None
             self._released = True
-            return Moved(new)
+            return Moved(new, _MOVE_TOKEN)
 
 
 # --- borrow functions ---
+
+
+type Borrowable[T] = Owned[T] | Ref[T]
 
 
 @overload
@@ -743,6 +775,9 @@ def borrow[T](
     obj: T, check: Callable[[], object] | None = None
 ) -> ImmutableRef[T]: ...
 def borrow(obj: Any, check: Callable[[], object] | None = None) -> Any:
+    """
+    Creates an inactive immutable ref on obj, raising if unavailable.
+    """
     return ImmutableRef(obj, check=check)
 
 
@@ -759,6 +794,9 @@ def borrow_mut[T](
     obj: T, check: Callable[[], object] | None = None
 ) -> MutableRef[T]: ...
 def borrow_mut(obj: Any, check: Callable[[], object] | None = None) -> Any:
+    """
+    Creates an inactive mutable ref on obj, raising if unavailable.
+    """
     return MutableRef(obj, check=check)
 
 
@@ -775,6 +813,9 @@ def borrow_wait[T](
     obj: T, check: Callable[[], object] | None = None
 ) -> ImmutableRef[T]: ...
 def borrow_wait(obj: Any, check: Callable[[], object] | None = None) -> Any:
+    """
+    Creates an inactive immutable ref on obj, waiting if unavailable.
+    """
     return ImmutableRef(obj, wait=True, check=check)
 
 
@@ -791,22 +832,68 @@ def borrow_mut_wait[T](
     obj: T, check: Callable[[], object] | None = None
 ) -> MutableRef[T]: ...
 def borrow_mut_wait(obj: Any, check: Callable[[], object] | None = None) -> Any:
+    """
+    Creates an inactive mutable ref on obj, waiting if unavailable.
+    """
     return MutableRef(obj, wait=True, check=check)
+
+
+def make_owned[T: Borrowable[Any]](obj: T) -> T:
+    """
+    Makes sure an Owned or Ref is owned.
+    Owned and MutableRef are moved, which invalidates the previous object.
+    ImmutableRef is cloned, creating a new ref on the same data.
+
+    If obj is already owned by a parent, use `detach(parent, obj)` which
+    frees obj, but parent shouldn't be used afterwards.
+
+    Ex::
+        >>> from pyborrow.borrow import make_owned
+        >>> from pyborrow.borrow import detach
+        >>> x = Some(Owned(1))
+        >>> y = make_owned(x) # ok
+        >>> match y:
+        ...     case Some(val):
+        ...         z = make_owned(val)   # not ok
+        ...         detach(y, val)  # detach first
+        ...         z = make_owned(val)
+        ...     case _: pass
+        ...
+
+    """
+    if isinstance(obj, (Owned, MutableRef)):
+        return cast(T, obj.move().take())
+    if isinstance(obj, ImmutableRef):
+        return cast(T, obj.clone())
+    _unsupported_type(type(obj))
+
+
+def detach(parent: Tracked, child: object) -> None:
+    """
+    Detaches `child` from `parent`'s ownership tree so it can be moved into
+    a new owner without triggering `cannot move a value out of its parent`.
+
+    Intended for destructuring a container that has already been consumed via
+    `move()` / `Moved.take()`, or for custom ownership wrappers. No-ops if
+    `child` is not a `Tracked` child or is not currently owned by `parent`.
+    """
+    if not _is_child(child):
+        return
+    # is_child already validates that child is Tracked
+    tracked = cast(Tracked, child)
+    with _locked(parent, tracked) as conds:
+        if _parent_of(tracked) is not parent:
+            return
+        _ensure_unborrowed(tracked)
+        tracked._borrow_parent = None
+        for cond in conds:
+            cond.notify_all()
 
 
 # --- decorators ---
 
-type Borrowable[T] = Owned[T] | Ref[T]
 
-type FnCreatesImmutableRef[T, **P] = Callable[
-    Concatenate[T, P], ImmutableRef[T]
-]
-type FnCreatesMutableRef[T, **P] = Callable[Concatenate[T, P], MutableRef[T]]
-type FnCreatesRef[T, **P] = (
-    FnCreatesImmutableRef[T, P] | FnCreatesMutableRef[T, P]
-)
-
-# Any refers to "cls"/"self"
+# in BoundFn..., Any refers to "cls"/"self"
 type BoundFnReads[T, **P, R] = Callable[Concatenate[Any, ImmutableRef[T], P], R]
 type BoundFnMutates[T, **P, R] = Callable[Concatenate[Any, MutableRef[T], P], R]
 type FnReads[T, **P, R] = Callable[Concatenate[ImmutableRef[T], P], R]
@@ -818,134 +905,110 @@ type FnHidesMove[O: Owned[Any], **P, R] = Callable[Concatenate[O, P], R]
 
 
 def reads[T, **P, R](fn: BoundFnReads[T, P, R]) -> FnHidesBorrow[T, P, R]:
-    """Runs a method under an immutable borrow, waiting if needed."""
-    check_exits_before_borrow_ends(fn)
-    name = cast(Any, fn).__name__
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow_wait() as ref:
-            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
-
-    return method
+    """
+    Runs a method under an immutable borrow, waiting if needed.
+    """
+    return _borrows("borrow_wait", fn, bound=True)
 
 
 def reads_nowait[T, **P, R](
     fn: BoundFnReads[T, P, R],
 ) -> FnHidesBorrow[T, P, R]:
-    """Runs a method under an immutable borrow, raising if unavailable."""
-    check_exits_before_borrow_ends(fn)
-    name = cast(Any, fn).__name__
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow() as ref:
-            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
-
-    return method
+    """
+    Runs a method under an immutable borrow, raising if unavailable.
+    """
+    return _borrows("borrow", fn, bound=True)
 
 
 def reads_fn[T, **P, R](fn: FnReads[T, P, R]) -> FnHidesBorrow[T, P, R]:
-    """Same as reads, for a free function."""
-    check_exits_before_borrow_ends(fn)
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow_wait() as ref:
-            return fn(ref, *args, **kwargs)
-
-    return method
+    """
+    Runs a free function under an immutable borrow, waiting if needed.
+    """
+    return _borrows("borrow_wait", fn, bound=False)
 
 
 def reads_fn_nowait[T, **P, R](fn: FnReads[T, P, R]) -> FnHidesBorrow[T, P, R]:
-    """Same as reads_nowait, for a free function."""
-    check_exits_before_borrow_ends(fn)
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow() as ref:
-            return fn(ref, *args, **kwargs)
-
-    return method
+    """
+    Runs a free fnction under an immutable borrow, raising if unavailable.
+    """
+    return _borrows("borrow", fn, bound=False)
 
 
 def mutates[T, **P, R](fn: BoundFnMutates[T, P, R]) -> FnHidesBorrow[T, P, R]:
-    """Runs a method under a mutable borrow, waiting if needed."""
-    check_exits_before_borrow_ends(fn)
-    name = cast(Any, fn).__name__
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow_mut_wait() as ref:
-            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
-
-    return method
+    """
+    Runs a method under a mutable borrow, waiting if needed.
+    """
+    return _borrows("borrow_mut_wait", fn, bound=True)
 
 
 def mutates_nowait[T, **P, R](
     fn: BoundFnMutates[T, P, R],
 ) -> FnHidesBorrow[T, P, R]:
-    """Runs a method under a mutable borrow, raising if unavailable."""
-    check_exits_before_borrow_ends(fn)
-    name = cast(Any, fn).__name__
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow_mut() as ref:
-            return cast(R, getattr(type(self), name)(ref, *args, **kwargs))
-
-    return method
+    """
+    Runs a method under a mutable borrow, raising if unavailable.
+    """
+    return _borrows("borrow_mut", fn, bound=True)
 
 
 def mutates_fn[T, **P, R](fn: FnMutates[T, P, R]) -> FnHidesBorrow[T, P, R]:
-    """Same as mutates, for a free function."""
-    check_exits_before_borrow_ends(fn)
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow_mut_wait() as ref:
-            return fn(ref, *args, **kwargs)
-
-    return method
+    """
+    Runs a free function under a mutable borrow, waiting if needed.
+    """
+    return _borrows("borrow_mut_wait", fn, bound=False)
 
 
 def mutates_fn_nowait[T, **P, R](
     fn: FnMutates[T, P, R],
 ) -> FnHidesBorrow[T, P, R]:
-    """Same as mutates_nowait, for a free function."""
-    check_exits_before_borrow_ends(fn)
-
-    @wraps(fn)
-    def method(self: Owned[T], /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self.borrow_mut() as ref:
-            return fn(ref, *args, **kwargs)
-
-    return method
+    """
+    Runs a free function under a mutable borrow, raising if unavailable.
+    """
+    return _borrows("borrow_mut", fn, bound=False)
 
 
 def moves[O: Owned[Any], **P, R](
     fn: BoundFnMoves[O, P, R],
 ) -> FnHidesMove[O, P, R]:
-    """Moves the object into a method. Raises if it cannot be moved."""
+    """
+    Moves the object into a method. Raises if it cannot be moved.
+    """
     check_exits_before_borrow_ends(fn)
-    name = cast(Any, fn).__name__
-
-    @wraps(fn)
-    def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        return cast(R, getattr(type(self), name)(self.move(), *args, **kwargs))
-
-    return method
+    return _moves(fn, bound=True)
 
 
 def moves_fn[O: Owned[Any], **P, R](
     fn: FnMoves[O, P, R],
 ) -> FnHidesMove[O, P, R]:
-    """Same as moves, for a free function."""
+    """
+    Same as moves, for a free function.
+    """
+    return _moves(fn, bound=False)
+
+
+def _borrows(
+    acquire_fn: str, fn: Callable[..., Any], *, bound: bool
+) -> Callable[..., Any]:
     check_exits_before_borrow_ends(fn)
+    name = cast(Any, fn).__name__
+    borrow_from = methodcaller(acquire_fn)
 
     @wraps(fn)
-    def method(self: O, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        return fn(self.move(), *args, **kwargs)
+    def method(self: Owned[Any], /, *args: Any, **kwargs: Any) -> Any:
+        with borrow_from(self) as ref:
+            target = getattr(type(self), name) if bound else fn
+            return target(ref, *args, **kwargs)
+
+    return method
+
+
+def _moves(fn: Callable[..., Any], *, bound: bool) -> Callable[..., Any]:
+    check_exits_before_borrow_ends(fn)
+    name = cast(Any, fn).__name__
+
+    @wraps(fn)
+    def method(self: Owned[Any], /, *args: Any, **kwargs: Any) -> Any:
+        target = getattr(type(self), name) if bound else fn
+        return target(self.move(), *args, **kwargs)
 
     return method
 
@@ -957,19 +1020,6 @@ def check_exits_before_borrow_ends(fn: Callable[..., Any]) -> None:
         or inspect.isasyncgenfunction(fn)
     ):
         raise TypeError("body would run after the borrows are released")
-
-
-def make_owned[T: Borrowable[Any]](obj: T) -> T:
-    """
-    Makes sure an Owned or Ref is owned.
-    Owned and MutableRef are moved, which invalidates the previous object.
-    ImmutableRef is cloned, creating a new ref on the same data.
-    """
-    if isinstance(obj, (Owned, MutableRef)):
-        return cast(T, obj.move().take())
-    if isinstance(obj, ImmutableRef):
-        return cast(T, obj.clone())
-    _unsupported_type(type(obj))
 
 
 def _unsupported_type(_type: type[Any]) -> Never:
