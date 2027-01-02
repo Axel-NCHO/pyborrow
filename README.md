@@ -56,60 +56,71 @@ owner.get()  # RuntimeError
 
 ## Integrating pyborrow with custom types
 
-Custom types can be made "borrowable" by adapting their API to define operations based of the kind of reference needed: `Ref` vs `MutableRef`. However, note that mutating values or not isn't actually enforced by the library, it's left to the developer. 
+Custom types can be made "borrowable" by adapting their API to define operations based of the kind of reference needed: `Ref` vs `MutableRef`. However, note access to values is only enforced by the library where provided 
+guards are used. One could still mutate data incorrectly if they wanted to.
 
 Example: 
 ```python
-from dataclasses import dataclass
-from typing import Self
+from pyborrow.borrow import Moved
+from pyborrow.borrow import Owned
+from pyborrow.borrow import moves
+from pyborrow.borrow import mutates
+from pyborrow.borrow import reads
 
-from pyborrow import Moved
-from pyborrow import MutableRef
-from pyborrow import Owned
-from pyborrow import Ref
-from pyborrow.own import moves
-from pyborrow.own import mutates_wait
-from pyborrow.own import reads_wait
 
-# the class defines which borrow is needed for each operation
-@dataclass
-class Counter:
-    val: int
+class Counter(Owned["Counter"]):
+    def __init__(self) -> None:
+        super().__init__(self)
+        self._val = 0
+
+    @mutates
+    def decrement(self) -> None:
+        self._val -= 1
+
+    @mutates
+    def increment(self) -> None:
+        """
+        Inefficiently increment by 1
+        """
+        self._val += 2
+        # you can call other @mutates methods of the same instance inside
+        # a @mutates method
+        self.decrement()
+
+    @reads
+    def get_value(self) -> int:
+        # you cannot call a @muates method of the same instance inside 
+        # a @reads method -- RuntimeError "would deadlock"
+        return self._val
 
     @classmethod
-    def increment(cls, ref: MutableRef[Self]) -> None:
-        (~ref).val += 1
-
-    @classmethod
-    def get_value(cls, ref: Ref[Self]) -> int:
-        return (~ref).val
-
-    @classmethod
-    def forget(cls, moved: Moved[OwnedCounter]) -> None:  # Python <3.14 needs __future__.annotation
+    def _map(
+        cls,
+        moved: Moved[Counter],  # Python <3.14 needs __future__.annotation
+        init: int,
+    ) -> Counter:
         # the move has already invalidated the caller's handle
-        pass
+        # use a classmethod to use the new object
+        counter = (
+            moved.take()
+        )  # take() returns the new object, can only be called once
+        counter._val = init
+        return counter
 
-
-# a wrapper hides borrow constraints
-class OwnedCounter(Owned[Counter]):
-    increment = mutates_wait(Counter.increment) # mutable borrow + blocking
-    get_value = reads_wait(Counter.get_value)   # immutable borrow + blocking
-    forget = moves(Counter.forget)              # moves
-
-    def __init__(self, val: int) -> None:
-        super().__init__(Counter(val))
+    map = moves(_map)
 
 
 def main() -> None:
-    counter = OwnedCounter(0)
+    counter = Counter()
     for _ in range(42):
         counter.increment()
-    print(counter.get_value())
-    moved_counter: OwnedCounter = counter.move().take()
-    # counter.get_value() -- RuntimeError "value was moved"
-    print(moved_counter.get_value())
-    moved_counter.forget()
-    # moved_counter.get_value() -- RuntimeError "value was moved"
+    assert counter.get_value() == 42
+    new_counter: Counter = counter.map(24)
+    # counter.get_value()  # -- RuntimeError "value was moved"
+    assert new_counter.get_value() == 24
+    new_counter.forget()
+    # new_counter.get_value()  # -- RuntimeError "value was moved"
+
 ```
 
 ## Limitations
